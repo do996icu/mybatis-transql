@@ -1,8 +1,8 @@
-id = "lxx.mybatis-transql"
+id = "felix.mybatis-transql"
 name = "MyBatis TransQL"
 version = "0.1.0"
 description = "写代码时就看见最终 SQL：MyBatis-Plus Wrapper 链静态还原 SELECT / UPDATE / DELETE，动态条件可勾选、参数可回填；MyBatis XML 动态标签渲染、SQL 日志一键还原、SQL 反向生成 Wrapper Java 代码。全部本机解析，不联库、不启服务，按 OpenIDEA 插件模型实现。"
-authors = ["lxx"]
+authors = ["felix"]
 license = "Apache-2.0"
 change-notes = """0.1.0 — 首个版本
 · Wrapper → SQL：Lambda/字符串 QueryWrapper、UpdateWrapper、DeleteWrapper 链静态还原，条件勾选、参数回填
