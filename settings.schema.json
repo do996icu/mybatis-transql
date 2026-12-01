@@ -1,0 +1,33 @@
+{
+  "properties": {
+    "tableNameInference": {
+      "type": "string",
+      "title": "实体类名 → 表名 推断策略",
+      "enum": ["snake", "camel"],
+      "default": "snake",
+      "description": "snake：BikeDeviceInfo → bike_device_info（MyBatis-Plus 默认习惯）；camel：仅首字母小写"
+    },
+    "stripEntitySuffixes": {
+      "type": "string",
+      "title": "推断表名前剥掉的类名后缀（;分隔）",
+      "default": "",
+      "description": "如 Entity;DO;PO —— 需要显式开启，默认不剥（与 MyBatis-Plus 行为一致）"
+    },
+    "tablePrefix": {
+      "type": "string",
+      "title": "表名前缀",
+      "default": ""
+    },
+    "tableSuffix": {
+      "type": "string",
+      "title": "表名后缀",
+      "default": ""
+    },
+    "defaultEntityClass": {
+      "type": "string",
+      "title": "SQL → Java 生成代码的默认实体类名",
+      "default": "Entity",
+      "description": "生成 QueryWrapper<Entity> 中的类名，可在面板中修改"
+    }
+  }
+}

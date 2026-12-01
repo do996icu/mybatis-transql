@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyBatis TransQL</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff;
+    --bg-soft: #fafbfc;
+    --fg: #1f2328;
+    --fg-dim: #57606a;
+    --muted: #8b949e;
+    --line: #e8eaed;
+    --line-strong: #d8dade;
+    --hover: rgba(0,0,0,.045);
+    --accent: #2f6feb;
+    --accent-soft: #eaf1fe;
+    --warn: #9a6700;
+    --warn-bg: #fdf6e3;
+    --danger: #cf222e;
+    --ok: #1f883d;
+    --mono: Consolas, "JetBrains Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1e1e1e; --bg-soft: #232323; --fg: #d8dbe0; --fg-dim: #a8adb5; --muted: #7d838b;
+      --line: #33383d; --line-strong: #444a51; --hover: rgba(255,255,255,.065);
+      --accent: #4c8dff; --accent-soft: rgba(76,141,255,.16); --warn: #d29922;
+      --warn-bg: rgba(210,153,34,.13); --danger: #f85149; --ok: #3fb950;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 12px/1.55 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  body { display: flex; flex-direction: column; overflow: hidden; }
+  button, input, textarea, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  ::selection { background: var(--accent-soft); }
+
+  header { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--bg); }
+  .tabs { display: flex; gap: 2px; }
+  .tab { border: none; background: transparent; padding: 4px 10px; border-radius: 6px; color: var(--fg-dim); }
+  .tab:hover { background: var(--hover); color: var(--fg); }
+  .tab.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .grow { flex: 1; }
+
+  main { flex: 1; overflow: auto; padding: 10px; }
+  .hint { color: var(--fg-dim); padding: 24px 8px; text-align: center; }
+  .hint b { color: var(--fg); }
+
+  .card { border: 1px solid var(--line); border-radius: 8px; background: var(--bg-soft); margin-bottom: 10px; overflow: hidden; }
+  .card > .hd { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .hd .title { font-weight: 600; font-size: 12px; }
+  .badge { font-size: 10.5px; padding: 1px 7px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .badge.warn { background: var(--warn-bg); color: var(--warn); }
+  .badge.gray { background: var(--hover); color: var(--fg-dim); font-weight: 500; }
+  .meta { color: var(--fg-dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+  .card > .bd { padding: 8px 10px; }
+
+  pre.sql { margin: 0; font: 12px/1.6 var(--mono); white-space: pre-wrap; word-break: break-all; user-select: text; max-height: 260px; overflow: auto; }
+  pre.java { margin: 0; font: 12px/1.6 var(--mono); white-space: pre; overflow: auto; max-height: 420px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+
+  .btn { border: 1px solid var(--line-strong); background: var(--bg); border-radius: 6px; padding: 3px 10px; font-size: 11.5px; }
+  .btn:hover { border-color: var(--muted); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.ghost { border-color: transparent; color: var(--muted); }
+  .btn.ghost:hover { color: var(--fg); background: var(--hover); border-color: transparent; }
+
+  table.grid { width: 100%; border-collapse: collapse; }
+  table.grid th { text-align: left; font-weight: 500; color: var(--fg-dim); font-size: 11px; padding: 3px 6px; border-bottom: 1px solid var(--line); }
+  table.grid td { padding: 3px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  table.grid tr:last-child td { border-bottom: none; }
+  td.src, .src { font-family: var(--mono); font-size: 11.5px; color: var(--fg-dim); word-break: break-all; }
+  td.src.jump { color: var(--accent); cursor: pointer; }
+  td.src.jump:hover { text-decoration: underline; }
+  input.in, textarea.in, select.in { width: 100%; border: 1px solid var(--line-strong); border-radius: 5px; background: var(--bg); padding: 3px 7px; }
+  input.in:focus, textarea.in:focus { outline: 1.5px solid var(--accent); outline-offset: -1px; }
+  textarea.in { resize: vertical; min-height: 90px; font-family: var(--mono); font-size: 11.5px; }
+  .chk { accent-color: var(--accent); width: 14px; height: 14px; }
+
+  .warns { margin: 0; padding: 4px 0 0 0; list-style: none; }
+  .warns li { color: var(--warn); font-size: 11px; padding: 1px 0; }
+  .errs li { color: var(--danger); }
+  .notes li { color: var(--fg-dim); }
+
+  .list-nav { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 10px; }
+  .item { border: 1px solid var(--line); background: var(--bg-soft); border-radius: 6px; padding: 3px 9px; font-size: 11.5px; color: var(--fg-dim); }
+  .item.active { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+  .pair { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+  .pair label { font-size: 11.5px; color: var(--fg-dim); }
+  .pair .in { width: 170px; }
+  #bridge-off { display: none; padding: 10px; background: var(--warn-bg); color: var(--warn); border-radius: 8px; margin: 10px; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 720px) { .row2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-tab="wrapper">Wrapper</button>
+    <button class="tab" data-tab="xml">XML</button>
+    <button class="tab" data-tab="log">日志还原</button>
+    <button class="tab" data-tab="java">SQL → Java</button>
+  </nav>
+  <span class="grow"></span>
+  <button class="btn ghost" id="open-settings" title="打开 IDE 设置（定位到本插件）">⚙ 设置</button>
+</header>
+
+<div id="bridge-off">未连接到插件宿主（请从 OpenIDEA 的工具窗口打开本面板）。</div>
+
+<main id="main"></main>
+
+<script>
+// ------------------------------------------------------------------
+// 桥与状态
+// ------------------------------------------------------------------
+var hasHost = !!(window.openidea && window.openidea.postMessage);
+var state = { wrappers: [], selected: 0, xml: null, log: [], java: null, tab: 'wrapper', srcPath: '' };
+
+function send(obj) {
+  if (hasHost) window.openidea.postMessage(JSON.stringify(obj));
+}
+function copy(text) {
+  if (!text) return;
+  if (hasHost) { send({ op: 'copy', text: text }); flash('已复制到系统剪贴板'); }
+  else if (navigator.clipboard) { navigator.clipboard.writeText(text).then(function(){ flash('已复制'); }); }
+}
+
+// ------------------------------------------------------------------
+// 工具
+// ------------------------------------------------------------------
+function el(tag, attrs, children) {
+  var e = document.createElement(tag);
+  attrs = attrs || {};
+  for (var k in attrs) {
+    if (k === 'class') e.className = attrs[k];
+    else if (k === 'text') e.textContent = attrs[k];
+    else if (k === 'html') e.innerHTML = attrs[k];
+    else if (k.slice(0, 2) === 'on') e.addEventListener(k.slice(2), attrs[k]);
+    else e.setAttribute(k, attrs[k]);
+  }
+  (children || []).forEach(function (c) { if (c) e.appendChild(c); });
+  return e;
+}
+function flash(msg) {
+  var f = el('div', { class: 'badge gray', text: ' ' + msg });
+  document.querySelector('header').appendChild(f);
+  setTimeout(function () { f.remove(); }, 1400);
+}
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+function badge(text, kind) { return el('span', { class: 'badge ' + (kind || ''), text: text }); }
+function warnList(items, cls) {
+  if (!items || !items.length) return null;
+  return el('ul', { class: 'warns ' + (cls || '') }, items.map(function (w) { return el('li', { text: '⚠ ' + w }); }));
+}
+function copyBtn(text) {
+  return el('button', { class: 'btn ghost', text: '复制', onclick: function () { copy(text); } });
+}
+function jump(pos, path) {
+  if (!pos || !path) return;
+  send({ op: 'goto', line: pos[0], col: pos[1], len: pos[2], path: path });
+}
+function jumpBtn(pos, path, title) {
+  return el('button', { class: 'btn ghost', text: title || '定位', title: '跳转到编辑器对应位置', onclick: function () { jump(pos, path); } });
+}
+
+// ------------------------------------------------------------------
+// 渲染：Wrapper 页签
+// ------------------------------------------------------------------
+function renderWrapper() {
+  var main = document.getElementById('main');
+  main.innerHTML = '';
+  if (!state.wrappers.length) {
+      main.appendChild(el('div', { class: 'hint', html: '还没有解析结果。<br>在 Java 文件的 Wrapper 调用处右键 → <b>MyBatis TransQL: 预览 Wrapper 最终 SQL</b><br>或快捷键 <b>Alt+Shift+Q</b>' }));
+    return;
+  }
+  // 语句切换
+  if (state.wrappers.length > 1) {
+    var nav = el('div', { class: 'list-nav' });
+    state.wrappers.forEach(function (p, i) {
+      nav.appendChild(el('button', {
+        class: 'item' + (i === state.selected ? ' active' : ''),
+        text: (i + 1) + '. ' + p.rootText,
+        title: '切换并跳转到源码对应位置',
+        onclick: function () {
+          state.selected = i;
+          send({ op: 'wrapper-render', selected: i, enabled: currentEnabled(), fills: currentFills() });
+          if (p.rootPos && state.srcPath) jump(p.rootPos, state.srcPath);
+        }
+      }));
+    });
+    main.appendChild(nav);
+  }
+  var it = state.wrappers[state.selected] || {};
+  var card = el('div', { class: 'card' });
+  var hd = el('div', { class: 'hd' });
+  hd.appendChild(badge(it.stmtKind || 'SELECT'));
+  hd.appendChild(el('span', { class: 'title', text: it.rootText || '' }));
+  if (it.rootPos && state.srcPath) hd.appendChild(jumpBtn(it.rootPos, state.srcPath, '定位链根'));
+  hd.appendChild(el('span', { class: 'grow' }));
+  if ((it.columnCount || 0) > 0) hd.appendChild(badge(it.columnCount + ' 列', 'gray'));
+  hd.appendChild(copyBtn(it.sql));
+  card.appendChild(hd);
+  var bd = el('div', { class: 'bd' });
+  if (it.meta) bd.appendChild(el('div', { class: 'meta', html: '判定依据：' + esc(it.meta) + ' · 实体 <code>' + esc(it.entityClass) + '</code> → 表 <code>' + esc(it.table) + '</code>' }));
+  if (it.sql || it.compactSql) {
+    var pre = el('pre', { class: 'sql', text: it.sql });
+    var togglePre = el('button', { class: 'btn ghost', text: it && it.sql && it.sql.indexOf('\n') >= 0 ? '单行' : '多行', onclick: function () {
+      var multiline = it.sql && pre.textContent === it.sql;
+      pre.textContent = multiline ? it.compactSql : it.sql;
+      togglePre.textContent = multiline ? '多行' : '单行';
+    } });
+    hd.appendChild(togglePre);
+    bd.appendChild(pre);
+  }
+  // 未识别方法
+  var unk = warnList(it.unknown, 'errs');
+  if (unk) { bd.appendChild(unk); }
+  card.appendChild(bd);
+  main.appendChild(card);
+
+  // 动态条件（tick 之后由 wrapper-render 更新 flag 状态）
+  var toggles = it.toggles || [];
+  if (toggles.length) {
+    var tc = el('div', { class: 'card' });
+    tc.appendChild(el('div', { class: 'hd' }, [el('span', { class: 'title', text: '动态条件（布尔重载）' }), el('span', { class: 'grow' })]));
+    var tb = el('div', { class: 'bd' });
+    var grid = el('table', { class: 'grid' });
+    grid.appendChild(el('tr', null, [el('th', { text: '启用' }), el('th', { text: '来源' })]));
+    toggles.forEach(function (t, i) {
+      var chk = el('input', { class: 'chk', type: 'checkbox' });
+      chk.checked = !!t.enabled;
+      chk.addEventListener('change', reRender);
+      var pos = (it.togglePos || [])[i];
+      var srcAttrs = { class: 'src' + (pos && state.srcPath ? ' jump' : ''), text: t.source };
+      if (pos && state.srcPath) srcAttrs.onclick = function () { jump(pos, state.srcPath); };
+      grid.appendChild(el('tr', null, [el('td', null, [chk]), el('td', srcAttrs)]));
+    });
+    tb.appendChild(grid);
+    tb.appendChild(el('div', { class: 'meta', text: '取消勾选即从 SQL 中剔除对应条件（面板即时重渲染）' }));
+    tc.appendChild(tb);
+    main.appendChild(tc);
+  }
+
+  // 参数对照表
+  var params = it.params || [];
+  if (params.length) {
+    var pc = el('div', { class: 'card' });
+    var ph = el('div', { class: 'hd' }, [el('span', { class: 'title', text: '参数对照表（' + params.length + '）' }), el('span', { class: 'grow' })]);
+    ph.appendChild(el('button', { class: 'btn ghost', text: '回填并复制', onclick: reRenderAndCopy }));
+    pc.appendChild(ph);
+    var pb = el('div', { class: 'bd' });
+    var pg = el('table', { class: 'grid' });
+    pg.appendChild(el('tr', null, [el('th', { text: '#', style: 'width:26px' }), el('th', { text: '来源' }), el('th', { text: '回填值（空 = 保留 ?）' })]));
+    params.forEach(function (p, i) {
+      var input = el('input', { class: 'in', placeholder: p && p.indexOf && p.indexOf('<') === 0 ? '未知来源' : '' });
+      input.value = (state.fills && state.fills[i]) || '';
+      input.dataset.idx = i;
+      input.addEventListener('change', reRender);
+      var pos = (it.paramPos || [])[i];
+      var tdAttrs = { class: 'src' + (pos ? ' jump' : ''), text: p };
+      if (pos) tdAttrs.onclick = function () { jump(pos, state.srcPath); };
+      pg.appendChild(el('tr', null, [el('td', { text: String(i + 1) }), el('td', tdAttrs), el('td', null, [input])]));
+    });
+    pb.appendChild(pg);
+    pc.appendChild(pb);
+    main.appendChild(pc);
+  }
+}
+
+function currentEnabled() {
+  // 与 toggles 顺序对齐：收集勾选了哪个
+  var it = state.wrappers[state.selected] || {};
+  var ids = [];
+  var boxes = Array.prototype.slice.call(document.querySelectorAll('input.chk'));
+  (it.toggles || []).forEach(function (t, i) { if (boxes[i] && boxes[i].checked) ids.push(t.id); });
+  return ids;
+}
+function currentFills() {
+  var fills = [];
+  document.querySelectorAll('input.in[data-idx]').forEach(function (input) {
+    var i = Number(input.dataset.idx);
+    fills[i] = input.value === '' ? null : input.value;
+  });
+  for (var i = 0; i < fills.length; i++) if (fills[i] === undefined) fills[i] = null;
+  return fills;
+}
+function reRender() { send({ op: 'wrapper-render', selected: state.selected, enabled: currentEnabled(), fills: currentFills() }); }
+function reRenderAndCopy() {
+  state.wantCopy = true;
+  send({ op: 'wrapper-render', selected: state.selected, enabled: currentEnabled(), fills: currentFills() });
+}
+
+// ------------------------------------------------------------------
+// 渲染：XML 页签
+// ------------------------------------------------------------------
+function renderXml() {
+  var main = document.getElementById('main');
+  main.innerHTML = '';
+  if (!state.xml || !state.xml.current) {
+    main.appendChild(el('div', { class: 'hint', html: '打开 Mapper XML 后右键 → <b>预览 Mapper XML 动态 SQL</b>' }));
+    return;
+  }
+  var x = state.xml;
+  var cur = x.current;
+  var card = el('div', { class: 'card' });
+  // 语句选择
+  var hd = el('div', { class: 'hd' });
+  var selStmts = el('select', { class: 'in', style: 'width:240px' });
+  (x.stmts || []).forEach(function (s) {
+    var o = el('option', { value: s.id, text: s.id + ' (' + s.kind + ')' });
+    if (s.id === x.selectedId) o.selected = true;
+    selStmts.appendChild(o);
+  });
+  selStmts.addEventListener('change', function () { send({ op: 'xml-render', stmtId: selStmts.value, enabled: xmlEnabled() }); });
+  hd.appendChild(badge('XML'));
+  hd.appendChild(selStmts);
+  if (cur.pos && x.srcPath) hd.appendChild(jumpBtn(cur.pos, x.srcPath, '定位语句'));
+  hd.appendChild(el('span', { class: 'grow' }));
+  hd.appendChild(copyBtn(cur.sql));
+  card.appendChild(hd);
+  var bd = el('div', { class: 'bd' });
+  bd.appendChild(el('pre', { class: 'sql', text: cur.sql }));
+  bd.appendChild(warnList(cur.warns) || el('div'));
+  card.appendChild(bd);
+  main.appendChild(card);
+
+  // 动态条件
+  var flags = cur.flags || [];
+  if (flags.length) {
+    var fc = el('div', { class: 'card' });
+    fc.appendChild(el('div', { class: 'hd' }, [el('span', { class: 'title', text: '动态标签（if / when）' })]));
+    var fb = el('div', { class: 'bd' });
+    var g = el('table', { class: 'grid' });
+    g.appendChild(el('tr', null, [el('th', { text: '启用', style: 'width:40px' }), el('th', { text: 'test' }), el('th', { text: '引用属性' })]));
+    flags.forEach(function (f) {
+      var chk = el('input', { class: 'chk', type: 'checkbox' });
+      chk.checked = !!f.enabled;
+      chk.addEventListener('change', function () { send({ op: 'xml-render', stmtId: x.selectedId, enabled: xmlEnabled() }); });
+      g.appendChild(el('tr', null, [el('td', null, [chk]), el('td', { class: 'src', text: f.test }), el('td', { class: 'meta', text: (f.refs || []).join(', ') })]));
+    });
+    fb.appendChild(g);
+    fb.appendChild(el('div', { class: 'meta', text: 'test 静态不可定值时默认渲染；取消勾选可查看剔除该分支后的 SQL（foreach 集合按 2 项展开）' }));
+    fc.appendChild(fb);
+    main.appendChild(fc);
+  }
+
+  // 参数
+  if ((cur.params || []).length) {
+    var pc = el('div', { class: 'card' });
+    pc.appendChild(el('div', { class: 'hd' }, [el('span', { class: 'title', text: '参数（占位符顺序）' }), el('span', { class: 'grow' }), copyBtn(cur.params.join(', '))]));
+    var pb = el('div', { class: 'bd' });
+    var pg = el('table', { class: 'grid' });
+    pg.appendChild(el('tr', null, [el('th', { text: '#', style: 'width:26px' }), el('th', { text: '参数名' })]));
+    (cur.params || []).forEach(function (p, i) { pg.appendChild(el('tr', null, [el('td', { text: String(i + 1) }), el('td', { class: 'src', text: p })])); });
+    pb.appendChild(pg);
+    pc.appendChild(pb);
+    main.appendChild(pc);
+  }
+}
+function xmlEnabled() {
+  var ids = [];
+  var boxes = Array.prototype.slice.call(document.querySelectorAll('input.chk'));
+  var x = state.xml || {};
+  var flags = (x.current && x.current.flags) || [];
+  flags.forEach(function (f, i) { if (boxes[i] && boxes[i].checked) ids.push(f.id); });
+  return ids;
+}
+
+// ------------------------------------------------------------------
+// 渲染：日志还原
+// ------------------------------------------------------------------
+function renderLog() {
+  var main = document.getElementById('main');
+  main.innerHTML = '';
+  var top = el('div', { class: 'card' });
+  top.appendChild(el('div', { class: 'hd' }, [el('span', { class: 'title', text: 'SQL 日志还原' })]));
+  var tb = el('div', { class: 'bd' });
+  var ta = el('textarea', { class: 'in', rows: 5, placeholder: "粘贴 MyBatis 日志：\nPreparing: SELECT * FROM user WHERE name = ?\nParameters: Tom(String), 18(Integer)\n（也可直接对日志文本运行命令 / 选区优先）" });
+  tb.appendChild(ta);
+  tb.appendChild(el('div', { class: 'pair' }, [
+    el('button', { class: 'btn primary', text: '还原', onclick: function () { send({ op: 'restore-log-input', text: ta.value }); } }),
+    el('span', { class: 'meta', text: 'Parameters 类型标注决定引号与转义；只有 Preparing 时占位符保留' })
+  ], null));
+  top.appendChild(tb);
+  main.appendChild(top);
+
+  (state.log || []).forEach(function (it, idx) {
+    var card = el('div', { class: 'card' });
+    var hd = el('div', { class: 'hd' });
+    hd.appendChild(badge('#' + (idx + 1)));
+    if (it.unfilled > 0) hd.appendChild(badge(it.unfilled + ' 个占位未回填', 'warn'));
+    hd.appendChild(el('span', { class: 'grow' }));
+    hd.appendChild(copyBtn(it.sql));
+    card.appendChild(hd);
+    card.appendChild(el('div', { class: 'bd' }, [el('pre', { class: 'sql', text: it.sql })]));
+    main.appendChild(card);
+  });
+  if (!(state.log || []).length && !ta.value) {
+    main.appendChild(el('div', { class: 'hint', text: '粘贴日志并点击还原' }));
+  }
+}
+
+// ------------------------------------------------------------------
+// 渲染：SQL → Java
+// ------------------------------------------------------------------
+function renderJava() {
+  var main = document.getElementById('main');
+  main.innerHTML = '';
+  var top = el('div', { class: 'card' });
+  top.appendChild(el('div', { class: 'hd' }, [el('span', { class: 'title', text: 'SQL → MyBatis-Plus Wrapper' })]));
+  var tb = el('div', { class: 'bd' });
+  var ta = el('textarea', { class: 'in', rows: 4, placeholder: '粘贴 SELECT / UPDATE / DELETE 语句（也支持编辑器选区 + Alt+Shift+J）' });
+  ta.value = state.javaSql || '';
+  tb.appendChild(ta);
+  tb.appendChild(el('div', { class: 'pair' }, [
+    el('label', { text: '实体类' }),
+    el('input', { class: 'in pair', id: 'java-entity', value: (state.java && state.java.entity) || 'Entity' }),
+    el('button', { class: 'btn primary', text: '生成', onclick: function () {
+      state.javaSql = ta.value;
+      send({ op: 'sql-to-java', sql: ta.value, entity: document.getElementById('java-entity').value });
+    } })
+  ]));
+  top.appendChild(tb);
+  main.appendChild(top);
+
+  var j = state.java;
+  if (j && j.code) {
+    var card = el('div', { class: 'card' });
+    var hd = el('div', { class: 'hd' }, [el('span', { class: 'title', text: 'Wrapper Java 代码' }), el('span', { class: 'grow' }), copyBtn(j.code)]);
+    card.appendChild(hd);
+    var bd = el('div', { class: 'bd' });
+    bd.appendChild(el('pre', { class: 'java', text: j.code }));
+    var notes = warnList(j.notes, 'notes');
+    if (notes) bd.appendChild(notes);
+    card.appendChild(bd);
+    main.appendChild(card);
+  } else if (j) {
+    main.appendChild(el('div', { class: 'hint', html: '无法生成：' + esc((j.notes || []).join('；')) }));
+  }
+}
+
+// ------------------------------------------------------------------
+// 路由
+// ------------------------------------------------------------------
+function render() {
+  (state.tab === 'xml' ? renderXml : state.tab === 'log' ? renderLog : state.tab === 'java' ? renderJava : renderWrapper)();
+  document.querySelectorAll('.tab').forEach(function (b) { b.classList.toggle('active', b.dataset.tab === state.tab); });
+}
+
+document.getElementById('tabs').addEventListener('click', function (e) {
+  var b = e.target.closest('.tab');
+  if (!b) return;
+  state.tab = b.dataset.tab;
+  render();
+  send({ op: 'switch-tab', tab: state.tab });
+});
+document.getElementById('open-settings').addEventListener('click', function () {
+  if (hasHost) send({ op: 'open-settings' });
+});
+
+// ------------------------------------------------------------------
+// 消息处理（show / updated）
+// ------------------------------------------------------------------
+function onMsg(text) {
+  var v;
+  try { v = JSON.parse(text); } catch (e) { return; }
+  if (v.type === 'show') {
+    state.tab = v.tab || 'wrapper';
+    applyData(v.tab, v.data);
+    render();
+  } else if (v.type === 'updated') {
+    if (v.tab === 'wrapper' && v.item) {
+      state.wrappers[v.index] = v.item;
+      var sqlCopy = v.item.sql;
+      render();
+      if (state.wantCopy) { state.wantCopy = false; copy(sqlCopy); }
+    } else if (v.tab === 'xml' && v.item) {
+      if (state.xml) {
+        state.xml.current = v.item;
+        var sel = document.querySelector('select.in');
+        render();
+        if (sel) sel.value = state.xml.selectedId;
+      }
+    } else {
+      applyData(v.tab, v.data);
+      render();
+    }
+  }
+}
+function applyData(tab, data) {
+  if (tab === 'wrapper') { state.wrappers = (data && data.previews) || []; state.selected = (data && data.selected) || 0; state.srcPath = (data && data.srcPath) || ''; }
+  else if (tab === 'xml') { state.xml = data; }
+  else if (tab === 'log') { state.log = (data && data.items) || []; }
+  else if (tab === 'java') { state.java = data; state.javaSql = (data && data.sql) || state.javaSql; }
+}
+
+if (hasHost) {
+  window.openidea.onMessage(onMsg);
+  // 初始拉取
+  send({ op: 'switch-tab', tab: 'wrapper' });
+} else {
+  document.getElementById('bridge-off').style.display = 'block';
+}
+
+// 主题变量桥接（HTML bodies / web view 提供时生效）
+if (window.openidea && window.openidea.onThemeChange) {
+  try { window.openidea.onThemeChange(function (t) { document.documentElement.style.colorScheme = t.dark ? 'dark' : 'light'; }); } catch (e) {}
+}
+
+render();
+</script>
+</body>
+</html>

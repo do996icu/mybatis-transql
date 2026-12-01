@@ -1,0 +1,95 @@
+id = "lxx.mybatis-transql"
+name = "MyBatis TransQL"
+version = "0.1.0"
+description = "写代码时就看见最终 SQL：MyBatis-Plus Wrapper 链静态还原 SELECT / UPDATE / DELETE，动态条件可勾选、参数可回填；MyBatis XML 动态标签渲染、SQL 日志一键还原、SQL 反向生成 Wrapper Java 代码。全部本机解析，不联库、不启服务，按 OpenIDEA 插件模型实现。"
+authors = ["lxx"]
+license = "Apache-2.0"
+change-notes = """0.1.0 — 首个版本
+· Wrapper → SQL：Lambda/字符串 QueryWrapper、UpdateWrapper、DeleteWrapper 链静态还原，条件勾选、参数回填
+· XML → SQL：MyBatis 动态标签（if/choose/where/set/foreach/bind/trim/include）渲染与参数回填
+· 日志还原：Preparing/Parameters 日志一键还原为可执行 SQL
+· SQL → Java：SELECT/UPDATE/DELETE 反向生成 QueryWrapper / LambdaQueryWrapper 代码"""
+categories = ["tools", "frameworks"]
+icon = "icons/icon.svg"
+icon-dark = "icons/icon_dark.svg"
+engines.openidea = "^1.4"
+wasm = "dist/plugin.wasm"
+activation = ["on-view:mybatis-transql", "on-command:*"]
+
+# 能力即权限：editor.read 读选区与当前文件，project.read 读 Mapper XML 与实体源码，
+# storage 存最近输入；editor.write（可选）把生成的 Java 写回编辑器，clipboard（可选）复制结果。
+[capabilities]
+required = ["editor.read", "project.read", "storage"]
+optional = ["editor.write", "clipboard"]
+
+[[contributes.commands]]
+id = "open"
+title = "MyBatis TransQL: 打开面板"
+category = "MyBatis TransQL"
+
+[[contributes.commands]]
+id = "preview-wrapper"
+title = "MyBatis TransQL: 预览 Wrapper 最终 SQL"
+category = "MyBatis TransQL"
+when = "editorFocus"
+
+[[contributes.commands]]
+id = "preview-xml"
+title = "MyBatis TransQL: 预览 Mapper XML 动态 SQL"
+category = "MyBatis TransQL"
+
+[[contributes.commands]]
+id = "restore-log"
+title = "MyBatis TransQL: 还原 SQL 日志参数"
+category = "MyBatis TransQL"
+
+[[contributes.commands]]
+id = "sql-to-java"
+title = "MyBatis TransQL: 选中的 SQL 转 Java"
+category = "MyBatis TransQL"
+when = "editorFocus"
+
+[[contributes.keymaps]]
+command = "preview-wrapper"
+key = "Alt+Shift+Q"
+mac = "Meta+Shift+Q"
+
+[[contributes.keymaps]]
+command = "sql-to-java"
+key = "Alt+Shift+J"
+mac = "Meta+Shift+J"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "preview-wrapper"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "preview-xml"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "sql-to-java"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "restore-log"
+
+[[contributes.views]]
+id = "mybatis-transql"
+title = "MyBatis TransQL"
+icon = "icons/view.svg"
+location = "bottom"
+web = "web/index.html"
+
+[contributes.settings]
+title = "MyBatis TransQL"
+schema = "settings.schema.json"
+
+[[contributes.statusBar]]
+id = "mybatis-transql.status"
+text = "SQL"
+tooltip = "MyBatis TransQL：点击打开 SQL 预览面板"
+command = "open"
+align = "right"
+priority = 500
