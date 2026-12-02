@@ -35,6 +35,34 @@
       "title": "SQL → Java 生成代码的默认实体类名",
       "default": "Entity",
       "description": "生成 QueryWrapper<Entity> 中的类名，可在面板中修改"
+    },
+    "checkDollarInject": {
+      "type": "string",
+      "title": "检查：${} 注入点 / Check: ${} injection",
+      "enum": ["on", "off"],
+      "default": "on",
+      "description": "${} 为文本直接替换；ORDER BY 动态列降为低风险"
+    },
+    "checkEqNull": {
+      "type": "string",
+      "title": "检查：eq(col, null) 恒假条件 / Check: eq(col, null)",
+      "enum": ["on", "off"],
+      "default": "on",
+      "description": "eq/ne/gt/ge/lt/le 传入字面量 null 生成 = NULL 恒为假"
+    },
+    "checkBareWrite": {
+      "type": "string",
+      "title": "检查：裸 UPDATE/DELETE / Check: bare UPDATE/DELETE",
+      "enum": ["on", "off"],
+      "default": "on",
+      "description": "无 WHERE 的写入语句；带 last(\"LIMIT n\") 降为低风险"
+    },
+    "checkNumericNotEmpty": {
+      "type": "string",
+      "title": "检查：数字型 != '' / Check: numeric != ''",
+      "enum": ["on", "off"],
+      "default": "on",
+      "description": "test 里数值属性带 != '' 会把 0 误判为空；需能定位到属性类型才报"
     }
   }
 }

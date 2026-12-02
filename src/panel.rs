@@ -9,6 +9,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
+use crate::annotation;
+use crate::check::{self, CheckCtx, Rule, TypeIndex};
 use crate::i18n::{self, Lang, tr};
 use crate::java::chain::{self, EntityIndex, ParseSettings, WrapperPreview};
 use crate::model::SqlStatement;
@@ -47,6 +49,11 @@ pub struct Panel {
     pub java_last: Option<GeneratedJava>,
     pub java_entity: String,
     pub java_sql: String,
+    // 注解语句的行号定位（方法名 → 0-based 位置）
+    pub xml_stmt_pos: HashMap<String, (u32, u32, u32)>,
+    // 检查页签
+    pub check_items: Vec<Value>,
+    pub check_src_path: String,
 }
 
 impl Panel {
@@ -87,7 +94,7 @@ impl Panel {
                     .collect();
                 let warns: Vec<String> = r.warns.clone();
                 let short = self.xml_selected_id.rsplit('.').next().unwrap_or("").to_string();
-                let stmt_pos = stmt_pos_of(&self.xml_src_text, &short);
+                let stmt_pos = stmt_pos_of(&self.xml_src_text, &short).or_else(|| self.xml_stmt_pos.get(&short).copied());
                 json!({
                     "srcPath": self.xml_src_path,
                     "stmts": self.xml_stmts.iter().map(|(id, kind)| json!({"id": id, "kind": kind})).collect::<Vec<_>>(),
@@ -124,11 +131,26 @@ impl Panel {
         json!({ "type": "show", "tab": "java", "lang": self.lang.code(), "data": data }).to_string()
     }
 
+    pub fn build_show_checks(&self) -> String {
+        json!({
+            "type": "show",
+            "tab": "checks",
+            "lang": self.lang.code(),
+            "data": {
+                "items": self.check_items,
+                "srcPath": self.check_src_path,
+                "emptyHint": tr(self.lang, "chk_tab_desc", &[]),
+            }
+        })
+        .to_string()
+    }
+
     pub fn build_show_current(&self) -> String {
         match self.tab.as_str() {
             "xml" => self.build_show_xml(),
             "log" => self.build_show_log(),
             "java" => self.build_show_java(),
+            "checks" => self.build_show_checks(),
             _ => self.build_show_wrapper(),
         }
     }
@@ -226,9 +248,10 @@ impl Panel {
                         .map(|f| json!({ "id": f.id, "test": f.test, "refs": f.refs, "enabled": enabled.contains(&f.id) }))
                         .collect();
                     let short = self.xml_selected_id.rsplit('.').next().unwrap_or("").to_string();
+                    let pos = stmt_pos_of(&self.xml_src_text, &short).or_else(|| self.xml_stmt_pos.get(&short).copied());
                     let payload = json!({
                         "type": "updated", "tab": "xml", "lang": self.lang.code(), "stmtId": self.xml_selected_id,
-                        "item": { "pos": pos_json(stmt_pos_of(&self.xml_src_text, &short)), "sql": r.sql, "params": r.params, "flags": flags, "warns": r.warns }
+                        "item": { "pos": pos_json(pos), "sql": r.sql, "params": r.params, "flags": flags, "warns": r.warns }
                     });
                     return Ok(Some(payload.to_string()));
                 }
@@ -252,6 +275,13 @@ impl Panel {
                     host::notify(NotificationLevel::Warning, "MyBatis TransQL", &tr(self.lang, "warn_no_log_pair", &[]));
                 }
                 Ok(Some(self.build_show_log()))
+            }
+            "run-checks" => {
+                // 基于当前检查源重跑（源文本已存命令时）；无源则返回引导提示
+                if self.check_src_path.is_empty() {
+                    return Ok(Some(json!({ "type": "updated", "tab": "checks", "lang": self.lang.code(), "data": { "items": [], "srcPath": "", "emptyHint": tr(self.lang, "chk_none_xml", &[]) } }).to_string()));
+                }
+                Ok(Some(self.build_show_checks()))
             }
             "copy" => {
                 let text = v.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -513,8 +543,10 @@ pub fn load_wrappers(
     chain::analyze_source_lang(src, &entities, settings, lang)
 }
 
-/// 解析 Mapper XML 文本文并填充 XML 状态。
-pub fn load_xml(panel: &mut Panel, xml_text: &str) {
+/// 解析 Mapper XML 文本并填充 XML 状态。
+/// 跨文件 include：refid 带命名空间前缀（`Common.cols` / `com.xx.Common.cols`）时
+/// 按 namespace 尾段名 find_files 定位外部 XML，解析其片段并入（限深 4 / 每文件一次）。
+pub fn load_xml(panel: &mut Panel, xml_text: &str, project: Option<&openidea_plugin::host::Project>) {
     let doc = match xml::parse_document(xml_text) {
         Ok(d) => d,
         Err(e) => {
@@ -522,7 +554,25 @@ pub fn load_xml(panel: &mut Panel, xml_text: &str) {
             return;
         }
     };
-    let fragments = xml::build_fragments(&doc);
+    let mut fragments = xml::build_fragments(&doc);
+    // 可用才做跨文件解析（预览片段粘贴时无 project）
+    if let Some(p) = project {
+        resolve_external_includes(p, &doc, &mut fragments);
+        // 外部文件自身的嵌套 include：已并入的片段若含未解析 refid，也吞一次
+        for (k, el) in fragments.clone() {
+            if k.rsplit('.').next() != Some(k.as_str()) {
+                // 带 ns 的 key：对应原始片段；其内部 include 在合并时已递归处理，跳过
+                continue;
+            }
+            let includes = xml::collect_includes(&el);
+            for r in includes {
+                if xml::split_ns_refid(&r, &fragments).is_some() {
+                    resolve_external_includes(p, &el, &mut fragments);
+                    break;
+                }
+            }
+        }
+    }
     let mut stmts = Vec::new();
     for (full, s) in xml::list_statements(&doc) {
         stmts.push((full.clone(), s.kind.to_string()));
@@ -540,6 +590,45 @@ pub fn load_xml(panel: &mut Panel, xml_text: &str) {
     panel.xml_stmt_elements = elements;
     panel.xml_selected_id = first_id;
     panel.xml_selected_stmt = selected_el;
+}
+
+/// 递归解析带命名空间前缀的外部 include（限深 4，同名 namespace 只加载一次）。
+fn resolve_external_includes(
+    project: &openidea_plugin::host::Project,
+    doc: &xml::XmlElement,
+    fragments: &mut HashMap<String, xml::XmlElement>,
+) {
+    resolve_external_includes_d(project, doc, fragments, 0, &mut Default::default());
+}
+
+fn resolve_external_includes_d(
+    project: &openidea_plugin::host::Project,
+    doc: &xml::XmlElement,
+    fragments: &mut HashMap<String, xml::XmlElement>,
+    depth: usize,
+    loaded_ns: &mut HashSet<String>,
+) {
+    if depth >= 4 {
+        return;
+    }
+    for refid in xml::collect_includes(doc) {
+        let Some((ns, _id)) = xml::split_ns_refid(&refid, fragments) else { continue };
+        if loaded_ns.contains(&ns) {
+            continue;
+        }
+        loaded_ns.insert(ns.clone());
+        let glob = xml::xml_glob_for_namespace(&ns);
+        let files = project.find_files(&glob, 3).unwrap_or_default();
+        for f in files.iter().take(1) {
+            if let Ok(text) = project.read_file(f) {
+                if let Ok(ext) = xml::parse_document(&text) {
+                    // 先递归解析外部文件自己的跨文件 include
+                    resolve_external_includes_d(project, &ext, fragments, depth + 1, loaded_ns);
+                    xml::merge_fragments_from_doc(fragments, &ext);
+                }
+            }
+        }
+    }
 }
 
 /// 日志文本 → 状态。
@@ -560,4 +649,244 @@ pub fn select_xml_stmt(panel: &mut Panel, stmt_id: &str) {
         panel.xml_selected_stmt = Some(el);
         panel.xml_selected_id = stmt_id.to_string();
     }
+}
+
+// -----------------------------------------------------------------------
+// 注解 SQL（Java Mapper 接口 @Select/...）→ XML 页签复用
+// -----------------------------------------------------------------------
+
+/// 提取 Mapper 接口注解 SQL，填充到 XML 页签状态（语句选择/动态开关/参数全部复用）。
+/// 返回提取到的语句数。
+pub fn load_annotation(panel: &mut Panel, src: &str, path: &str) -> usize {
+    let annos = annotation::extract_anno_statements(src);
+    let n = annos.len();
+    let mut stmts = Vec::new();
+    let mut elements = HashMap::new();
+    let mut positions = HashMap::new();
+    for a in &annos {
+        if let Ok(el) = annotation::anno_to_element(a) {
+            stmts.push((a.method.clone(), a.kind.to_string()));
+            elements.insert(a.method.clone(), el);
+            positions.insert(a.method.clone(), (a.line as u32, 0, 4));
+        }
+    }
+    let first = stmts.first().map(|(id, _)| id.clone()).unwrap_or_default();
+    panel.xml_fragments = HashMap::new();
+    panel.xml_stmts = stmts;
+    panel.xml_stmt_elements = elements;
+    panel.xml_stmt_pos = positions;
+    panel.xml_selected_id = first.clone();
+    panel.xml_selected_stmt = panel.xml_stmt_elements.get(&first).cloned();
+    panel.xml_src_path = path.to_string();
+    panel.xml_src_text = src.to_string();
+    n
+}
+
+// -----------------------------------------------------------------------
+// 检查页签：对当前文件跑四条规则
+// -----------------------------------------------------------------------
+
+/// 从插件设置读规则开关（checkXxx = off 关闭；缺省开启）。
+fn rules_off_from_settings(lang: Lang) -> HashSet<Rule> {
+    let _ = lang;
+    let mut off = HashSet::new();
+    for (rule, key) in [
+        (Rule::DollarInject, "checkDollarInject"),
+        (Rule::EqNull, "checkEqNull"),
+        (Rule::BareWrite, "checkBareWrite"),
+        (Rule::NumericNotEmpty, "checkNumericNotEmpty"),
+    ] {
+        let v = host::setting_string(key).unwrap_or_default().to_ascii_lowercase();
+        if v == "off" || v == "false" {
+            off.insert(rule);
+        }
+    }
+    off
+}
+
+fn finding_json(f: &check::Finding, src_path: &str) -> Value {
+    json!({
+        "severity": f.severity.as_str(),
+        "message": f.message,
+        "suggestion": f.suggestion,
+        "pos": pos_json(f.pos),
+        "srcPath": src_path,
+    })
+}
+
+fn line_of_byte(src: &str, byte: usize) -> Option<u32> {
+    if byte > src.len() {
+        return None;
+    }
+    Some(src[..byte].matches('\n').count() as u32)
+}
+
+/// 对源文件（XML 或 Java）跑全部检查，结果填充检查页签。
+/// 返回 (danger, warn) 计数。
+pub fn run_checks(
+    panel: &mut Panel,
+    src: &str,
+    path: &str,
+    project: Option<&openidea_plugin::host::Project>,
+    settings: &ParseSettings,
+) -> (usize, usize) {
+    let lang = panel.lang;
+    let mut ctx = CheckCtx { types: TypeIndex::new(), lang, test_owner: None, rules_off: rules_off_from_settings(lang) };
+    let mut items: Vec<Value> = Vec::new();
+    let is_xml = path.to_lowercase().ends_with(".xml");
+
+    if is_xml {
+        if let Ok(doc) = xml::parse_document(src) {
+            let mut fragments = xml::build_fragments(&doc);
+            if let Some(p) = project {
+                resolve_external_includes(p, &doc, &mut fragments);
+            }
+            let mapper = xml::Mapper { fragments };
+            let stmt_list = xml::list_statements(&doc);
+            // 规则 4：parameterType 短名 → 类型索引
+            let mut type_names: Vec<String> = Vec::new();
+            for (id, _) in &stmt_list {
+                if let Some(el) = xml::find_stmt(&doc, id) {
+                    if let Some(pt) = el.attr("parameterType") {
+                        let short = pt.rsplit('.').next().unwrap_or(pt).to_string();
+                        if !short.is_empty() && !type_names.contains(&short) {
+                            type_names.push(short);
+                        }
+                    }
+                }
+            }
+            for (class, fields) in crate::entity::build_type_index_for(project, &type_names) {
+                ctx.types.add_class(&class, fields);
+            }
+            for (full_id, s) in &stmt_list {
+                let Some(el) = xml::find_stmt(&doc, full_id) else { continue };
+                let short = full_id.rsplit('.').next().unwrap_or("").to_string();
+                let pos = stmt_pos_of(src, &short);
+                let r = xml::render_stmt(el, &mapper, &xml::RenderCtx { lang, ..Default::default() });
+                // 规则 1：渲染后仍保留的 ${}
+                for f in check::check_dollar_in_sql(&r.sql, pos, &ctx) {
+                    items.push(finding_json(&f, path));
+                }
+                // 规则 3：UPDATE/DELETE 无 WHERE（渲染文本判定；带 LIMIT 降级 warn）
+                if matches!(s.kind, "UPDATE" | "DELETE") && !has_where(&r.sql) {
+                    let table = extract_from_sql(&r.sql, s.kind);
+                    let limit = r.sql.to_ascii_uppercase().contains("LIMIT").then(|| {
+                        crate::model::LimitClause { offset: None, count: crate::model::SqlValue::number_literal("1") }
+                    });
+                    let stmt = if s.kind == "UPDATE" {
+                        crate::model::SqlStatement::Update(crate::model::UpdateStatement {
+                            limit,
+                            table: crate::model::TableInfo { entity_class_name: String::new(), table_name: table, columns: vec![] },
+                            ..Default::default()
+                        })
+                    } else {
+                        crate::model::SqlStatement::Delete(crate::model::DeleteStatement {
+                            limit,
+                            table: crate::model::TableInfo { entity_class_name: String::new(), table_name: table, columns: vec![] },
+                            ..Default::default()
+                        })
+                    };
+                    let mut report = check::CheckReport::default();
+                    check::check_bare_write_into(&stmt, pos, &ctx, &mut report);
+                    for f in report.findings {
+                        items.push(finding_json(&f, path));
+                    }
+                }
+                // 规则 4：flags 的 test 表达式（owner = parameterType 短名）
+                ctx.test_owner = el.attr("parameterType").map(|p| p.rsplit('.').next().unwrap_or(p).to_string());
+                for flag in &r.flags {
+                    for f in check::test_expr_findings(&flag.test, &flag.refs, pos, &ctx) {
+                        items.push(finding_json(&f, path));
+                    }
+                }
+            }
+        }
+    } else {
+        // Java：注解 SQL + Wrapper 链
+        let annos = annotation::extract_anno_statements(src);
+        for a in &annos {
+            let pos = Some((a.line as u32, 0, 4));
+            if let Ok(el) = annotation::anno_to_element(a) {
+                let mapper = xml::Mapper { fragments: HashMap::new() };
+                let r = xml::render_stmt(&el, &mapper, &xml::RenderCtx { lang, ..Default::default() });
+                for f in check::check_dollar_in_sql(&r.sql, pos, &ctx) {
+                    items.push(finding_json(&f, path));
+                }
+                if a.kind != "SELECT" && !has_where(&r.sql) {
+                    let table = extract_from_sql(&r.sql, a.kind);
+                    let mut report = check::CheckReport::default();
+                    let stmt = if a.kind == "UPDATE" {
+                        crate::model::SqlStatement::Update(crate::model::UpdateStatement {
+                            table: crate::model::TableInfo { entity_class_name: String::new(), table_name: table, columns: vec![] },
+                            limit: r.sql.to_ascii_uppercase().contains("LIMIT").then(|| crate::model::LimitClause { offset: None, count: crate::model::SqlValue::number_literal("1") }),
+                            ..Default::default()
+                        })
+                    } else {
+                        crate::model::SqlStatement::Delete(crate::model::DeleteStatement {
+                            table: crate::model::TableInfo { entity_class_name: String::new(), table_name: table, columns: vec![] },
+                            limit: r.sql.to_ascii_uppercase().contains("LIMIT").then(|| crate::model::LimitClause { offset: None, count: crate::model::SqlValue::number_literal("1") }),
+                            ..Default::default()
+                        })
+                    };
+                    check::check_bare_write_into(&stmt, pos, &ctx, &mut report);
+                    for f in report.findings {
+                        items.push(finding_json(&f, path));
+                    }
+                }
+                // 规则 4（注解场景 owner 未知，不驱动类型索引；test_flags 仍查 <if>）
+                for flag in &r.flags {
+                    for f in check::test_expr_findings(&flag.test, &flag.refs, pos, &ctx) {
+                        items.push(finding_json(&f, path));
+                    }
+                }
+            } else {
+                // 纯 SQL（无动态标签）：${} 检查直接扫注解体
+                for f in check::check_dollar_in_sql(&a.body.replace('"', "'"), Some((a.line as u32, 0, 4)), &ctx) {
+                    items.push(finding_json(&f, path));
+                }
+            }
+        }
+        // Wrapper 链：规则 1/2/3 全在模型上
+        let previews = load_wrappers(src, project, settings, lang);
+        for p in &previews {
+            let pos = p.src_region.and_then(|(s, _)| line_of_byte(src, s)).map(|l| (l, 0, 4));
+            for f in check::check_statement_model(&p.statement, pos, &ctx) {
+                items.push(finding_json(&f, path));
+            }
+        }
+    }
+
+    let danger = items.iter().filter(|i| i["severity"] == "danger").count();
+    let warn = items.len() - danger;
+    panel.check_items = items;
+    panel.check_src_path = path.to_string();
+    (danger, warn)
+}
+
+/// 渲染产物是否含 WHERE 子句（文本级）。
+fn has_where(sql: &str) -> bool {
+    let up = sql.to_ascii_uppercase();
+    up.contains(" WHERE ")
+        || up.starts_with("WHERE ")
+        || up.contains("\nWHERE")
+        || up.contains(" WHERE\n")
+        || up.contains("(WHERE")
+        || up.contains("WHERE(")
+}
+
+/// UPDATE/DELETE 渲染文本中提取表名（近似：UPDATE|DELETE FROM? 后首个词）。
+fn extract_from_sql(sql: &str, kind: &str) -> String {
+    let up = sql.to_ascii_uppercase();
+    let key = if kind == "DELETE" { "DELETE FROM" } else { "UPDATE" };
+    let Some(p) = up.find(key) else { return "?".into() };
+    let rest = &sql[p + key.len()..];
+    let mut word = String::new();
+    for c in rest.trim_start().chars() {
+        if c.is_alphanumeric() || c == '_' || c == '.' || c == '`' {
+            word.push(c);
+        } else {
+            break;
+        }
+    }
+    if word.is_empty() { "?".into() } else { word.trim_matches('`').to_string() }
 }

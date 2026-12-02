@@ -59,6 +59,10 @@ const ZH: &[(&str, &str)] = &[
     ("warn_no_log_pair", "未识别到 Preparing/Parameters 日志对"),
     ("prompt_paste_sql", "粘贴 SQL（SELECT / UPDATE / DELETE）"),
     ("view_message", "MyBatis TransQL 面板由插件页面渲染"),
+    ("err_open_any", "请先打开一个文件（Java 或 Mapper XML）"),
+    ("warn_no_anno", "未识别到 @Select/@Update/@Delete 注解 SQL"),
+    ("ok_parsed_anno", "解析到 {0} 条注解 SQL，已在面板展示"),
+    ("ok_checks", "检查完成：{0} 项高风险 · {1} 项低风险"),
     // panel.rs：面板协议与提示
     ("err_not_json", "消息不是 JSON：{0}"),
     ("empty_hint_wrapper", "尚未解析到 Wrapper 链：在 Java 文件中对 Wrapper 调用运行「预览 Wrapper 最终 SQL」"),
@@ -97,9 +101,26 @@ const ZH: &[(&str, &str)] = &[
     ("warn_foreach_items", "foreach collection 静态不可知，按 {0} 项展开（item={1}），项数可调"),
     ("warn_bind_dynamic", "bind {0} 的 value 含运行期引用，未静态求值"),
     ("warn_no_include", "未找到 include 片段：{0}"),
-    ("warn_dollar_inject", "`${{{0}}}` 为直接替换，请确认来源可信（SQL 注入风险）"),
+    ("warn_dollar_inject", "`${{0}}` 为直接替换，请确认来源可信（SQL 注入风险）"),
     // sqlgen.rs：SQL 内注释
     ("sqlc_update_limit", "/* 联表/带别名 UPDATE 不支持 LIMIT，未渲染 */"),
+    // check.rs：静态检查器
+    ("chk_dollar", "`${{0}}` 为文本直接替换，存在 SQL 注入风险（应改用 #{} 预编译占位）"),
+    ("chk_dollar_fix", "建议改为 #{} 预编译占位；ORDER BY 动态列建议白名单校验"),
+    ("chk_eqnull", "`{0}({1}, null)` 生成 `{1} = NULL`（恒为假），条件永远不命中"),
+    ("chk_eqnull_fix", "建议改用 isNull(\"列\")；若确实想判空值请确认语义"),
+    ("chk_bare", "{0} {1} 无 WHERE 条件：全表写入风险"),
+    ("chk_bare_fix", "补齐 WHERE 条件，或确认全表写入是刻意行为（如批量刷库）"),
+    ("chk_numempty", "test 属性 `{0}` 为数值类型（{1}），`!= ''` 比较在 OGNL 中会把 0 误判为空，`{0} = 0` 将被吞掉"),
+    ("chk_numempty_fix", "建议去掉 `and {0} != ''`，仅保留 null 判断"),
+    ("chk_tab", "检查"),
+    ("chk_tab_desc", "对当前文件运行规则检查：${} 注入 / eq(null) / 裸 UPDATE·DELETE / 数字型 != ''"),
+    ("chk_run", "运行检查"),
+    ("chk_clean", "未发现问题"),
+    ("chk_counts", "{0} 项高风险 · {1} 项低风险"),
+    ("chk_fix_hint", "修复建议："),
+    ("chk_none_xml", "请先打开 Mapper XML 或 Java 文件再运行检查"),
+    ("chk_injected", "{0} 处注入点"),
 ];
 
 const EN: &[(&str, &str)] = &[
@@ -115,6 +136,10 @@ const EN: &[(&str, &str)] = &[
     ("warn_no_log_pair", "No Preparing/Parameters log pair detected"),
     ("prompt_paste_sql", "Paste SQL (SELECT / UPDATE / DELETE)"),
     ("view_message", "The MyBatis TransQL panel is rendered by the plugin web view"),
+    ("err_open_any", "Open a file first (Java or Mapper XML)"),
+    ("warn_no_anno", "No @Select/@Update/@Delete annotation SQL detected"),
+    ("ok_parsed_anno", "Parsed {0} annotation SQL statement(s), shown in the panel"),
+    ("ok_checks", "Checks finished: {0} high risk · {1} low risk"),
     // panel.rs
     ("err_not_json", "Message is not valid JSON: {0}"),
     ("empty_hint_wrapper", "No Wrapper chain parsed yet: run \"Preview Wrapper SQL\" on a Wrapper call in a Java file"),
@@ -153,9 +178,26 @@ const EN: &[(&str, &str)] = &[
     ("warn_foreach_items", "foreach collection is not statically known; expanded to {0} items (item={1}), item count adjustable"),
     ("warn_bind_dynamic", "bind {0} value contains runtime references; not statically evaluated"),
     ("warn_no_include", "include fragment not found: {0}"),
-    ("warn_dollar_inject", "`${{{0}}}` is direct substitution; make sure the source is trusted (SQL injection risk)"),
+    ("warn_dollar_inject", "`${{0}}` is direct substitution; make sure the source is trusted (SQL injection risk)"),
     // sqlgen.rs
     ("sqlc_update_limit", "/* LIMIT not rendered: JOIN / aliased UPDATE */"),
+    // check.rs
+    ("chk_dollar", "`${{0}}` is direct text substitution (SQL injection risk); prefer #{} placeholders"),
+    ("chk_dollar_fix", "Prefer #{} placeholders; for dynamic ORDER BY columns validate against a whitelist"),
+    ("chk_eqnull", "`{0}({1}, null)` renders `{1} = NULL` (always false); the condition never matches"),
+    ("chk_eqnull_fix", "Use isNull(\"column\") instead; confirm the intent if you really mean a null comparison"),
+    ("chk_bare", "{0} {1} has no WHERE clause: full-table write risk"),
+    ("chk_bare_fix", "Add a WHERE clause, or confirm the full-table write is intended (e.g. a maintenance batch)"),
+    ("chk_numempty", "test property `{0}` is numeric ({1}); `!= ''` in OGNL treats 0 as empty, so `{0} = 0` is silently dropped"),
+    ("chk_numempty_fix", "Drop `and {0} != ''` and keep only the null check"),
+    ("chk_tab", "Checks"),
+    ("chk_tab_desc", "Run rule checks on the current file: ${} injection / eq(null) / bare UPDATE·DELETE / numeric != ''"),
+    ("chk_run", "Run checks"),
+    ("chk_clean", "No issues found"),
+    ("chk_counts", "{0} high risk · {1} low risk"),
+    ("chk_fix_hint", "Fix: "),
+    ("chk_none_xml", "Open a Mapper XML or Java file first"),
+    ("chk_injected", "{0} injection point(s)"),
 ];
 
 /// 按 key 查模板并用 `args` 替换 `{0}`/`{1}`… 占位符。

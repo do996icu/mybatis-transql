@@ -4,9 +4,12 @@ version = "0.2.0"
 description = "写代码时就看见最终 SQL：MyBatis-Plus Wrapper 链静态还原 SELECT / UPDATE / DELETE，动态条件可勾选、参数可回填；MyBatis XML 动态标签渲染、SQL 日志一键还原、SQL 反向生成 Wrapper Java 代码。全部本机解析，不联库、不启服务，按 OpenIDEA 插件模型实现。"
 authors = ["felix"]
 license = "Apache-2.0"
-change-notes = """0.2.0 — UI 双语（中/英）
-· 面板界面、提示与生成说明支持中英双语；跟随 IDE 语言，可在设置中强制指定（auto/中文/English）
-· 命令标题与状态栏提示由 IDE 按语言翻译（locales catalog）
+change-notes = """0.2.0 — 双语 UI + 跨文件 include + 注解 SQL + 静态检查器
+· UI 双语：面板/通知/说明中英双语，跟随 IDE 语言，可设置强制指定（auto/中文/English），命令标题由 IDE 按语言翻译
+· 跨文件 include：refid 带命名空间前缀（Common.cols / com.xx.Common.cols）自动从项目定位外部 Mapper XML 并展开
+· 注解 SQL 预览：@Select/@Update/@Delete 注解（含 <script> 动态标签）在 Java 接口右键即可渲染预览
+· 静态检查器：${} 注入点 / eq(col, null) 恒假 / 裸 UPDATE·DELETE 无 WHERE / 数字型 != ''，检查页签分级展示并可跳转源码，四条规则可在设置中独立开关
+· 右键菜单修复：移除 editorFocus 门控，菜单项不再置灰（无编辑器时命令给出友好提示）
 0.1.1 — SQL→Java 生成修复
 · 链式调用直接挂在构造器上（不再分号断链，javac 可直接编译）
 · Java 字符串字面量转义：双引号、反斜杠、控制字符
@@ -37,7 +40,6 @@ category = "MyBatis TransQL"
 id = "preview-wrapper"
 title = "MyBatis TransQL: Preview Wrapper SQL"
 category = "MyBatis TransQL"
-when = "editorFocus"
 
 [[contributes.commands]]
 id = "preview-xml"
@@ -53,7 +55,16 @@ category = "MyBatis TransQL"
 id = "sql-to-java"
 title = "MyBatis TransQL: SQL to Java"
 category = "MyBatis TransQL"
-when = "editorFocus"
+
+[[contributes.commands]]
+id = "preview-annotation"
+title = "MyBatis TransQL: Preview annotation SQL"
+category = "MyBatis TransQL"
+
+[[contributes.commands]]
+id = "run-checks"
+title = "MyBatis TransQL: Run SQL checks"
+category = "MyBatis TransQL"
 
 [[contributes.keymaps]]
 command = "preview-wrapper"
@@ -80,6 +91,14 @@ command = "sql-to-java"
 [[contributes.menus]]
 menu = "editor.context"
 command = "restore-log"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "preview-annotation"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "run-checks"
 
 [[contributes.views]]
 id = "mybatis-transql"

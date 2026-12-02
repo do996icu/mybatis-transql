@@ -1,4 +1,4 @@
-//! MyBatis TransQL for OpenIDEA
+﻿//! MyBatis TransQL for OpenIDEA
 //!
 //! 写代码时就看见最终 SQL：MyBatis-Plus Wrapper 链静态还原 SELECT / UPDATE / DELETE，
 //! 动态条件可勾选、参数可回填；MyBatis XML 动态标签渲染；SQL 日志一键还原；
@@ -6,6 +6,8 @@
 //!
 //! 按 OpenIDEA 的 WASM 插件模型实现（文本级静态分析，无 PSI/agent）。
 
+pub mod annotation;
+pub mod check;
 pub mod entity;
 pub mod i18n;
 pub mod java;
@@ -127,7 +129,7 @@ impl Plugin for Main {
                 let mut panel = std::mem::take(&mut self.panel);
                 panel.xml_src_path = path;
                 panel.xml_src_text = editor.document().map(|d| d.text).unwrap_or_default();
-                panel::load_xml(&mut panel, &text);
+                panel::load_xml(&mut panel, &text, ctx.project().as_ref());
                 if panel.xml_stmts.is_empty() {
                     self.panel = panel;
                     host::notify(
@@ -204,6 +206,50 @@ impl Plugin for Main {
                 panel.tab = "java".into();
                 self.panel = panel;
                 self.show()?;
+                Ok(None)
+            }
+            "preview-annotation" => {
+                let lang = i18n::current();
+                self.panel.lang = lang;
+                let editor = ctx.editor().ok_or_else(|| Error::Invalid(tr(lang, "err_open_java", &[])))?;
+                let path = editor.path();
+                let text = Self::editor_text(&editor)?;
+                if text.trim().is_empty() {
+                    return Err(Error::Invalid(tr(lang, "err_editor_empty", &[])));
+                }
+                let mut panel = std::mem::take(&mut self.panel);
+                let n = panel::load_annotation(&mut panel, &text, &path);
+                if n == 0 {
+                    self.panel = panel;
+                    host::notify(
+                        NotificationLevel::Warning,
+                        "MyBatis TransQL",
+                        &tr(lang, "warn_no_anno", &[]),
+                    );
+                    return Ok(None);
+                }
+                panel.tab = "xml".into();
+                self.panel = panel;
+                self.show()?;
+                Ok(Some(tr(lang, "ok_parsed_anno", &[n.to_string().as_str()])))
+            }
+            "run-checks" => {
+                let lang = i18n::current();
+                self.panel.lang = lang;
+                let editor = ctx.editor().ok_or_else(|| Error::Invalid(tr(lang, "err_open_any", &[])))?;
+                let path = editor.path();
+                let text = Self::editor_text(&editor)?;
+                if text.trim().is_empty() {
+                    return Err(Error::Invalid(tr(lang, "err_editor_empty", &[])));
+                }
+                let settings = Self::parse_settings();
+                let mut panel = std::mem::take(&mut self.panel);
+                panel.src_text = text.clone();
+                let (d, w) = panel::run_checks(&mut panel, &text, &path, ctx.project().as_ref(), &settings);
+                panel.tab = "checks".into();
+                self.panel = panel;
+                self.show()?;
+                host::notify(NotificationLevel::Info, "MyBatis TransQL", &tr(lang, "ok_checks", &[d.to_string().as_str(), w.to_string().as_str()]));
                 Ok(None)
             }
             other => Err(Error::NotFound(format!("unknown command {other}"))),

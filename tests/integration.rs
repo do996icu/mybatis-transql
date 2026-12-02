@@ -276,3 +276,134 @@ fn preview_xml_payload_has_stmt_pos_and_path() {
     assert!(show.contains("\"srcPath\":\"/project/UserMapper.xml\""), "show: {show}");
     assert!(show.contains("\"pos\":[2,16,13]"), "语句定位到第 3 行 id 属性处：{show}");
 }
+
+#[test]
+fn cross_file_include_resolves_from_project() {
+    let mock = MockHost::install().with_capabilities(&["editor.read", "project.read", "storage"]);
+    mock.set_project_root(Some("/project"));
+    let external = r#"<mapper namespace="com.x.CommonMapper">
+        <sql id="commonCols">id, name, dept_id</sql>
+    </mapper>"#;
+    mock.add_file("/project/mapper/CommonMapper.xml", external);
+    let xml = r#"<mapper namespace="com.x.UserMapper">
+        <select id="listUser">SELECT <include refid="com.x.CommonMapper.commonCols"/> FROM user</select>
+    </mapper>"#;
+    mock.open_editor("/project/UserMapper.xml", "xml", xml, &[]);
+
+    let mut plugin = Main::default();
+    let ctx = mock.invocation();
+    plugin.run_command("preview-xml", &ctx, None).unwrap();
+
+    let show = mock
+        .view_messages()
+        .iter()
+        .rev()
+        .find(|(v, _)| v == "mybatis-transql")
+        .map(|(_, m)| m.clone())
+        .unwrap();
+    assert!(show.contains("id, name, dept_id"), "跨文件 include 片段应展开：{show}");
+}
+
+#[test]
+fn preview_annotation_command_shows_script_sql() {
+    let mock = MockHost::install().with_capabilities(&["editor.read", "project.read", "storage"]);
+    mock.set_project_root(Some("/project"));
+    let java = r#"
+public interface UserMapper {
+    @Select({
+        "<script>",
+        "SELECT * FROM user",
+        "<where>",
+        "<if test='name != null'>",
+        "AND name = #{name}",
+        "</if>",
+        "</where>",
+        "</script>"
+    })
+    List<User> listUser(@Param("name") String name);
+}
+"#;
+    mock.open_editor("/project/UserMapper.java", "java", java, &[]);
+
+    let mut plugin = Main::default();
+    let ctx = mock.invocation();
+    let result = plugin.run_command("preview-annotation", &ctx, None).unwrap();
+    assert!(result.is_some(), "应报告解析条数");
+
+    let show = mock
+        .view_messages()
+        .iter()
+        .rev()
+        .find(|(v, _)| v == "mybatis-transql")
+        .map(|(_, m)| m.clone())
+        .unwrap();
+    assert!(show.contains("\"tab\":\"xml\""), "注解走 XML 页签：{show}");
+    assert!(show.contains("listUser"), "语句列表含方法名：{show}");
+    assert!(show.contains("SELECT * FROM user WHERE name = ?"), "渲染注解 SQL：{show}");
+}
+
+#[test]
+fn run_checks_reports_eq_null_and_dollar() {
+    let mock = MockHost::install().with_capabilities(&["editor.read", "project.read", "storage"]);
+    mock.set_project_root(Some("/project"));
+    let java = r#"
+QueryWrapper<User> w = new QueryWrapper<User>();
+w.eq("status", null);
+w.apply("name = '${name}'");
+userMapper.selectList(w);
+"#;
+    mock.open_editor("/project/UserService.java", "java", java, &[]);
+
+    let mut plugin = Main::default();
+    let ctx = mock.invocation();
+    plugin.run_command("run-checks", &ctx, None).unwrap();
+
+    let show = mock
+        .view_messages()
+        .iter()
+        .rev()
+        .find(|(v, _)| v == "mybatis-transql")
+        .map(|(_, m)| m.clone())
+        .unwrap();
+    assert!(show.contains("\"tab\":\"checks\""), "切到检查页签：{show}");
+    assert!(show.contains("\"severity\":\"danger\""), "eq(null) 为高风险：{show}");
+    assert!(show.contains("status"), "消息含列名：{show}");
+    assert!(show.contains("isNull"), "修复建议含 isNull：{show}");
+    assert!(show.contains("injection"), "apply() 的 ${{}} 注入提示：{show}");
+    assert!(show.contains("isNull"), "修复建议含 isNull：{show}");
+}
+
+#[test]
+fn run_checks_xml_bare_update_and_numeric_test() {
+    let mock = MockHost::install().with_capabilities(&["editor.read", "project.read", "storage"]);
+    mock.set_project_root(Some("/project"));
+    // UserQuery.java：status 为 Integer（规则 4 类型锚点）
+    mock.add_file(
+        "/project/UserQuery.java",
+        "public class UserQuery {\n    private Integer status;\n    private String name;\n}\n",
+    );
+    let xml = r#"<mapper namespace="com.x.UserMapper">
+        <select id="list" parameterType="com.x.UserQuery">SELECT * FROM user
+            <where><if test="status != null and status != ''">AND status = #{status}</if></where>
+        </select>
+        <update id="wipe">UPDATE user SET deleted = 1</update>
+    </mapper>"#;
+    mock.open_editor("/project/UserMapper.xml", "xml", xml, &[]);
+
+    let mut plugin = Main::default();
+    let ctx = mock.invocation();
+    plugin.run_command("run-checks", &ctx, None).unwrap();
+
+    let show = mock
+        .view_messages()
+        .iter()
+        .rev()
+        .find(|(v, _)| v == "mybatis-transql")
+        .map(|(_, m)| m.clone())
+        .unwrap();
+    assert!(show.contains("user"), "裸 UPDATE 消息含表名：{show}");
+    // 规则 3 + 规则 4 均命中（severity：danger（裸 UPDATE）与 warn（数字 != ''））
+    assert!(show.contains("WHERE"), "裸 UPDATE 修复建议：{show}");
+    assert!(show.contains("status"), "规则 4 消息含属性：{show}");
+    assert!(show.contains("Integer"), "规则 4 消息含类型：{show}");
+}

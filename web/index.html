@@ -102,6 +102,7 @@
     <button class="tab" data-tab="xml">XML</button>
     <button class="tab" data-tab="log" data-i18n="tab_log">Log</button>
     <button class="tab" data-tab="java">SQL → Java</button>
+    <button class="tab" data-tab="checks" data-i18n="tab_checks">Checks</button>
   </nav>
   <span class="grow"></span>
   <button class="btn ghost" id="lang-toggle" title="中文 / English">中/EN</button>
@@ -119,6 +120,7 @@
 var I18N = {
   zh: {
     tab_log: '日志还原', settings: '设置', tt_settings: '打开 IDE 设置（定位到本插件）',
+    tab_checks: '检查',
     lang_toggle_tt: '切换中/英文案（会话内；持久请在插件设置中选择）',
     bridge_off: '未连接到插件宿主（请从 OpenIDEA 的工具窗口打开本面板）。',
     copied_host: '已复制到系统剪贴板', copied: '已复制', copy: '复制', jump: '定位', jump_tt: '跳转到编辑器对应位置',
@@ -138,10 +140,15 @@ var I18N = {
     restore: '还原', log_note: 'Parameters 类型标注决定引号与转义；只有 Preparing 时占位符保留',
     unfilled: '{0} 个占位未回填', paste_hint: '粘贴日志并点击还原',
     java_title: 'SQL → MyBatis-Plus Wrapper', java_ph: '粘贴 SELECT / UPDATE / DELETE 语句（也支持编辑器选区 + Alt+Shift+J）',
-    entity: '实体类', generate: '生成', java_code: 'Wrapper Java 代码', cannot_gen: '无法生成：'
+    entity: '实体类', generate: '生成', java_code: 'Wrapper Java 代码', cannot_gen: '无法生成：',
+    chk_desc: '对当前文件运行规则检查：${} 注入 / eq(null) / 裸 UPDATE·DELETE / 数字型 != \'\'',
+    chk_run: '运行检查', chk_clean: '未发现问题', chk_counts: '{0} 项高风险 · {1} 项低风险',
+    chk_fix: '修复建议：', chk_no_src: '请先在编辑器中对 Java / Mapper XML 文件运行「运行 SQL 静态检查」命令',
+    sev_danger: '高风险', sev_warn: '低风险'
   },
   en: {
     tab_log: 'Log', settings: 'Settings', tt_settings: 'Open IDE settings (locate this plugin)',
+    tab_checks: 'Checks',
     lang_toggle_tt: 'Toggle zh/en panel texts (this session; pick a fixed language in plugin settings)',
     bridge_off: 'Not connected to the plugin host (open this panel from the OpenIDEA tool window).',
     copied_host: 'Copied to clipboard', copied: 'Copied', copy: 'Copy', jump: 'Locate', jump_tt: 'Jump to the source location in the editor',
@@ -161,7 +168,11 @@ var I18N = {
     restore: 'Restore', log_note: 'Parameters type hints decide quoting/escaping; placeholders kept when only Preparing is present',
     unfilled: '{0} placeholders unfilled', paste_hint: 'Paste a log and click Restore',
     java_title: 'SQL → MyBatis-Plus Wrapper', java_ph: 'Paste a SELECT / UPDATE / DELETE statement (editor selection + Alt+Shift+J also works)',
-    entity: 'Entity', generate: 'Generate', java_code: 'Wrapper Java code', cannot_gen: 'Cannot generate: '
+    entity: 'Entity', generate: 'Generate', java_code: 'Wrapper Java code', cannot_gen: 'Cannot generate: ',
+    chk_desc: 'Run rule checks on the current file: ${} injection / eq(null) / bare UPDATE·DELETE / numeric != \'\'',
+    chk_run: 'Run checks', chk_clean: 'No issues found', chk_counts: '{0} high risk · {1} low risk',
+    chk_fix: 'Fix: ', chk_no_src: 'Run "Run SQL checks" on a Java / Mapper XML file in the editor first',
+    sev_danger: 'high risk', sev_warn: 'low risk'
   }
 };
 function t(key) {
@@ -184,7 +195,7 @@ function applyI18n() {
 // 桥与状态
 // ------------------------------------------------------------------
 var hasHost = !!(window.openidea && window.openidea.postMessage);
-var state = { wrappers: [], selected: 0, xml: null, log: [], java: null, tab: 'wrapper', srcPath: '', lang: 'zh', langPinned: false };
+var state = { wrappers: [], selected: 0, xml: null, log: [], java: null, tab: 'wrapper', srcPath: '', lang: 'zh', langPinned: false, checks: [], checksPath: '' };
 
 function send(obj) {
   if (hasHost) window.openidea.postMessage(JSON.stringify(obj));
@@ -510,10 +521,49 @@ function renderJava() {
 }
 
 // ------------------------------------------------------------------
+// 渲染：检查页签
+// ------------------------------------------------------------------
+function renderChecks() {
+  var main = document.getElementById('main');
+  main.innerHTML = '';
+  var items = state.checks || [];
+  var srcPath = state.checksPath || '';
+  var top = el('div', { class: 'card' });
+  top.appendChild(el('div', { class: 'hd' }, [
+    el('span', { class: 'title', text: t('chk_desc') }),
+    el('span', { class: 'grow' })
+  ]));
+  top.appendChild(el('div', { class: 'bd' }, [el('div', { class: 'meta', text: srcPath })]));
+  main.appendChild(top);
+  if (!items.length) {
+    main.appendChild(el('div', { class: 'hint', text: t('chk_clean') }));
+    return;
+  }
+  items.forEach(function (it) {
+    var card = el('div', { class: 'card' });
+    var hd = el('div', { class: 'hd' });
+    hd.appendChild(badge(it.severity === 'danger' ? t('sev_danger') : t('sev_warn'), it.severity === 'danger' ? 'gray' : 'warn'));
+    if (it.severity === 'danger') { hd.lastChild.classList.add('gray'); hd.lastChild.style.color = 'var(--danger)'; hd.lastChild.style.background = 'rgba(207,34,46,.12)'; }
+    if (it.pos && it.srcPath) hd.appendChild(jumpBtn([it.pos[0], it.pos[1], it.pos[2]], it.srcPath));
+    hd.appendChild(el('span', { class: 'grow' }));
+    card.appendChild(hd);
+    var bd = el('div', { class: 'bd' });
+    bd.appendChild(el('div', { class: 'meta', text: it.message }));
+    bd.appendChild(el('div', { class: 'meta', text: t('chk_fix') + it.suggestion }));
+    card.appendChild(bd);
+    main.appendChild(card);
+  });
+  var counts = el('div', { class: 'hint' });
+  var d = items.filter(function (i) { return i.severity === 'danger'; }).length;
+  counts.textContent = tf('chk_counts', [d, items.length - d]);
+  main.appendChild(counts);
+}
+
+// ------------------------------------------------------------------
 // 路由
 // ------------------------------------------------------------------
 function render() {
-  (state.tab === 'xml' ? renderXml : state.tab === 'log' ? renderLog : state.tab === 'java' ? renderJava : renderWrapper)();
+  (state.tab === 'xml' ? renderXml : state.tab === 'log' ? renderLog : state.tab === 'java' ? renderJava : state.tab === 'checks' ? renderChecks : renderWrapper)();
   document.querySelectorAll('.tab').forEach(function (b) { b.classList.toggle('active', b.dataset.tab === state.tab); });
 }
 
@@ -575,6 +625,7 @@ function applyData(tab, data) {
   else if (tab === 'xml') { state.xml = data; }
   else if (tab === 'log') { state.log = (data && data.items) || []; }
   else if (tab === 'java') { state.java = data; state.javaSql = (data && data.sql) || state.javaSql; }
+  else if (tab === 'checks') { state.checks = (data && data.items) || []; state.checksPath = (data && data.srcPath) || ''; }
 }
 
 if (hasHost) {

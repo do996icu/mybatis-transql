@@ -168,6 +168,62 @@ pub fn referenced_entities(previews: &[crate::java::chain::WrapperPreview]) -> V
     out
 }
 
+/// 解析类源码 → 字段名 → 字段类型文本（文本级；供检查规则 4 的类型索引）。
+/// `private Integer status;` → {"status": "Integer"}。
+pub fn parse_class_field_types(src: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for line in src.lines() {
+        let t = line.trim();
+        if t.starts_with("//") || t.starts_with("*") || t.starts_with("/*") || !t.starts_with("private") {
+            continue;
+        }
+        let mut segs = t.split_whitespace();
+        let _vis = segs.next();
+        let mut ty = segs.next().unwrap_or("").to_string();
+        if matches!(ty.as_str(), "static" | "final" | "transient" | "volatile") {
+            ty = segs.next().unwrap_or_default().to_string();
+            if ty == "final" {
+                ty = segs.next().unwrap_or_default().to_string();
+            }
+        }
+        if ty.is_empty() || !ty.chars().all(|c| c.is_alphanumeric() || c == '<' || c == '>' || c == '_' || c == '$' || c == '.') {
+            continue;
+        }
+        // 取类型后的标识符为字段名
+        if let Some(field) = segs.next() {
+            let field = field.trim_end_matches(';').trim();
+            if !field.is_empty() && field.chars().next().is_some_and(|c| c.is_lowercase() || c == '_')
+                && !field.chars().any(|c| c == '(' || c == ')' || c == '=')
+            {
+                out.insert(field.to_string(), ty.rsplit('.').next().unwrap_or(&ty).to_string());
+            }
+        }
+    }
+    out
+}
+
+/// 按类简单名回读源码并构建字段类型表（find_files 上限与 entity 索引同纪律）。
+pub fn build_type_index_for(project: Option<&Project>, class_names: &[String]) -> HashMap<String, HashMap<String, String>> {
+    let mut out: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let Some(project) = project else { return out };
+    for name in class_names.iter().take(8) {
+        if out.contains_key(name) {
+            continue;
+        }
+        let glob = format!("**/{}.java", name);
+        let files = project.find_files(&glob, 3).unwrap_or_default();
+        for f in files.iter().take(1) {
+            if let Ok(text) = project.read_file(f) {
+                if text.contains(&format!("class {}", name)) {
+                    out.insert(name.clone(), parse_class_field_types(&text));
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

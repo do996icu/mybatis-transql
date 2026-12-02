@@ -145,6 +145,66 @@ pub fn render_stmt(stmt: &XmlElement, mapper: &Mapper, ctx: &RenderCtx) -> Rende
     render_nodes(&stmt.children, mapper, ctx)
 }
 
+/// 收集文档树中全部 `<include refid="...">` 的 refid（去重，含嵌套 include 片段内的）。
+pub fn collect_includes(root: &XmlElement) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    collect_includes_el(root, &mut out);
+    out
+}
+
+fn collect_includes_el(e: &XmlElement, out: &mut Vec<String>) {
+    for c in e.child_elements() {
+        if c.name == "include" {
+            if let Some(r) = c.attr("refid") {
+                let r = r.trim();
+                if !r.is_empty() && !out.iter().any(|x| x == r) {
+                    out.push(r.to_string());
+                }
+            }
+        }
+        collect_includes_el(c, out);
+    }
+}
+
+/// refid 是否可解析为外部 namespace 引用：
+/// 带 `.` 前缀且本文件 fragments 未收录。返回 (namespace 部分, id 部分)。
+/// `xxx.yyy` → Some(("xxx", "yyy"))；裸 id → None。
+pub fn split_ns_refid(refid: &str, fragments: &HashMap<String, XmlElement>) -> Option<(String, String)> {
+    if fragments.contains_key(refid) {
+        return None;
+    }
+    let dot = refid.rfind('.')?;
+    let ns = &refid[..dot];
+    let id = &refid[dot + 1..];
+    if ns.is_empty() || id.is_empty() {
+        return None;
+    }
+    Some((ns.to_string(), id.to_string()))
+}
+
+/// 从外部 Mapper 文档注册 fragments（key 同时登记全限定与短前缀：`com.xx.C.cols` 与 `C.cols`）。
+pub fn merge_fragments_from_doc(fragments: &mut HashMap<String, XmlElement>, doc: &XmlElement) {
+    let namespace = namespace_of(doc);
+    for el in all_descendants(doc, "sql") {
+        if let Some(id) = el.attr("id") {
+            fragments.insert(id.to_string(), el.clone());
+            if !namespace.is_empty() {
+                fragments.insert(format!("{}.{}", namespace, id), el.clone());
+                // namespace 尾段短名（refid 用短前缀引用场景）
+                if let Some(tail) = namespace.rsplit('.').next() {
+                    fragments.insert(format!("{}.{}", tail, id), el.clone());
+                }
+            }
+        }
+    }
+}
+
+/// namespace（全限定或尾段）→ 猜测 Mapper XML 文件名（尾段 + .xml）。
+pub fn xml_glob_for_namespace(ns: &str) -> String {
+    let tail = ns.rsplit('.').next().unwrap_or(ns);
+    format!("**/{}.xml", tail)
+}
+
 /// 渲染任意节点序列（语句 / 粘贴片段 / sql 片段）。
 pub fn render_nodes(nodes: &[XmlNode], mapper: &Mapper, ctx: &RenderCtx) -> RenderedSql {
     let mut r = Renderer { mapper, ctx, out: RenderedSql::default(), cond_counter: 0 };

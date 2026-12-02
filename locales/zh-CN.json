@@ -4,5 +4,7 @@
   "MyBatis TransQL: Preview Mapper XML SQL": "MyBatis TransQL: 预览 Mapper XML 动态 SQL",
   "MyBatis TransQL: Restore SQL log": "MyBatis TransQL: 还原 SQL 日志参数",
   "MyBatis TransQL: SQL to Java": "MyBatis TransQL: 选中的 SQL 转 Java",
+  "MyBatis TransQL: Preview annotation SQL": "MyBatis TransQL: 预览注解 SQL（@Select 等）",
+  "MyBatis TransQL: Run SQL checks": "MyBatis TransQL: 运行 SQL 静态检查",
   "MyBatis TransQL: click to open the SQL preview panel": "MyBatis TransQL：点击打开 SQL 预览面板"
 }
