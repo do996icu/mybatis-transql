@@ -1,0 +1,8 @@
+{
+  "MyBatis TransQL: Open panel": "MyBatis TransQL: 打开面板",
+  "MyBatis TransQL: Preview Wrapper SQL": "MyBatis TransQL: 预览 Wrapper 最终 SQL",
+  "MyBatis TransQL: Preview Mapper XML SQL": "MyBatis TransQL: 预览 Mapper XML 动态 SQL",
+  "MyBatis TransQL: Restore SQL log": "MyBatis TransQL: 还原 SQL 日志参数",
+  "MyBatis TransQL: SQL to Java": "MyBatis TransQL: 选中的 SQL 转 Java",
+  "MyBatis TransQL: click to open the SQL preview panel": "MyBatis TransQL：点击打开 SQL 预览面板"
+}

@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
+use crate::i18n::{self, Lang, tr};
 use crate::java::chain::{self, EntityIndex, ParseSettings, WrapperPreview};
 use crate::model::SqlStatement;
 use openidea_plugin::{Error, Invocation, NotificationLevel, Position, Range, host};
@@ -23,6 +24,8 @@ pub const VIEW_ID: &str = "mybatis-transql";
 #[derive(Default)]
 pub struct Panel {
     pub tab: String,
+    /// 面板文案语言（每条命令/消息入口刷新）
+    pub lang: Lang,
     // Wrapper
     pub wrappers: Vec<WrapperPreview>,
     pub selected_wrapper: usize,
@@ -56,16 +59,17 @@ impl Panel {
             .wrappers
             .iter()
             .enumerate()
-            .map(|(i, p)| wrapper_payload(p, i == self.selected_wrapper, &RenderOptions::default(), &self.src_text))
+            .map(|(i, p)| wrapper_payload(p, i == self.selected_wrapper, &RenderOptions { lang: self.lang, ..RenderOptions::default() }, &self.src_text))
             .collect();
         json!({
             "type": "show",
             "tab": "wrapper",
+            "lang": self.lang.code(),
             "data": {
                 "previews": previews,
                 "selected": self.selected_wrapper,
                 "srcPath": self.src_path,
-                "emptyHint": if self.wrappers.is_empty() { "尚未解析到 Wrapper 链：在 Java 文件中对 Wrapper 调用运行「预览 Wrapper 最终 SQL」" } else { "" },
+                "emptyHint": if self.wrappers.is_empty() { tr(self.lang, "empty_hint_wrapper", &[]) } else { String::new() },
             }
         })
         .to_string()
@@ -74,7 +78,7 @@ impl Panel {
     pub fn build_show_xml(&self) -> String {
         let data = match &self.xml_selected_stmt {
             Some(stmt_el) => {
-                let ctx = xml::RenderCtx::default();
+                let ctx = xml::RenderCtx { lang: self.lang, ..Default::default() };
                 let r = xml::render_stmt(stmt_el, &xml::Mapper { fragments: self.xml_fragments.clone() }, &ctx);
                 let flags: Vec<Value> = r
                     .flags
@@ -100,7 +104,7 @@ impl Panel {
             }
             None => json!({ "srcPath": "", "stmts": [], "selectedId": "", "current": null }),
         };
-        json!({ "type": "show", "tab": "xml", "data": data }).to_string()
+        json!({ "type": "show", "tab": "xml", "lang": self.lang.code(), "data": data }).to_string()
     }
 
     pub fn build_show_log(&self) -> String {
@@ -109,7 +113,7 @@ impl Panel {
             .iter()
             .map(|r| json!({ "sql": r.sql, "unfilled": r.unfilled }))
             .collect();
-        json!({ "type": "show", "tab": "log", "data": { "items": items } }).to_string()
+        json!({ "type": "show", "tab": "log", "lang": self.lang.code(), "data": { "items": items } }).to_string()
     }
 
     pub fn build_show_java(&self) -> String {
@@ -117,7 +121,7 @@ impl Panel {
             Some(g) => json!({ "code": g.code, "notes": g.notes, "entity": self.java_entity }),
             None => json!({ "code": "", "notes": [], "entity": self.java_entity }),
         };
-        json!({ "type": "show", "tab": "java", "data": data }).to_string()
+        json!({ "type": "show", "tab": "java", "lang": self.lang.code(), "data": data }).to_string()
     }
 
     pub fn build_show_current(&self) -> String {
@@ -134,8 +138,10 @@ impl Panel {
     // ------------------------------------------------------------------
 
     pub fn handle_message(&mut self, message: &str, ctx: &Invocation) -> Result<Option<String>, Error> {
-        let v: Value = serde_json::from_str(message).map_err(|e| Error::Invalid(format!("消息不是 JSON：{e}")))?;
+        let v: Value = serde_json::from_str(message).map_err(|e| Error::Invalid(format!("{}", tr(i18n::current(), "err_not_json", &[e.to_string().as_str()]))))?;
         let op = v.get("op").and_then(Value::as_str).unwrap_or_default();
+        // 语言状态随每条消息刷新（设置项变化后下一条消息即生效）
+        self.lang = i18n::current();
         match op {
             "switch-tab" => {
                 if let Some(t) = v.get("tab").and_then(Value::as_str) {
@@ -172,8 +178,9 @@ impl Panel {
                     enabled_condition_ids: if enabled_raw.is_some() { Some(&enabled) } else { None },
                     param_fill: Some(&fills),
                     compact: false,
+                    lang: self.lang,
                 };
-                let payload = json!({ "type": "updated", "tab": "wrapper", "index": self.selected_wrapper, "item": wrapper_payload(p, true, &opts, &self.src_text) });
+                let payload = json!({ "type": "updated", "tab": "wrapper", "lang": self.lang.code(), "index": self.selected_wrapper, "item": wrapper_payload(p, true, &opts, &self.src_text) });
                 Ok(Some(payload.to_string()))
             }
             "goto" => {
@@ -211,7 +218,7 @@ impl Panel {
                     .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
                     .unwrap_or_default();
                 if let Some(el) = &self.xml_selected_stmt {
-                    let ctx = xml::RenderCtx { enabled: Some(&enabled), foreach_items: 2, depth: 0 };
+                    let ctx = xml::RenderCtx { enabled: Some(&enabled), foreach_items: 2, depth: 0, lang: self.lang };
                     let r = xml::render_stmt(el, &xml::Mapper { fragments: self.xml_fragments.clone() }, &ctx);
                     let flags: Vec<Value> = r
                         .flags
@@ -220,7 +227,7 @@ impl Panel {
                         .collect();
                     let short = self.xml_selected_id.rsplit('.').next().unwrap_or("").to_string();
                     let payload = json!({
-                        "type": "updated", "tab": "xml", "stmtId": self.xml_selected_id,
+                        "type": "updated", "tab": "xml", "lang": self.lang.code(), "stmtId": self.xml_selected_id,
                         "item": { "pos": pos_json(stmt_pos_of(&self.xml_src_text, &short)), "sql": r.sql, "params": r.params, "flags": flags, "warns": r.warns }
                     });
                     return Ok(Some(payload.to_string()));
@@ -231,7 +238,7 @@ impl Panel {
                 let sql = v.get("sql").and_then(Value::as_str).unwrap_or_default().to_string();
                 let entity = v.get("entity").and_then(Value::as_str).unwrap_or("Entity").to_string();
                 self.java_entity = entity.clone();
-                let g = sqltojava::sql_to_java(&sql, Some(&entity));
+                let g = sqltojava::sql_to_java_lang(&sql, Some(&entity), self.lang);
                 self.java_last = Some(g);
                 if sql.trim().is_empty() {
                     self.java_last = None;
@@ -242,7 +249,7 @@ impl Panel {
                 let text = v.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
                 self.log_items = log::restore_log(&text);
                 if self.log_items.is_empty() && !text.trim().is_empty() {
-                    host::notify(NotificationLevel::Warning, "MyBatis TransQL", "未识别到 Preparing/Parameters 日志对");
+                    host::notify(NotificationLevel::Warning, "MyBatis TransQL", &tr(self.lang, "warn_no_log_pair", &[]));
                 }
                 Ok(Some(self.build_show_log()))
             }
@@ -258,7 +265,7 @@ impl Panel {
                     host::notify(
                         NotificationLevel::Warning,
                         "MyBatis TransQL",
-                        "当前 IDE 不支持一键打开设置，请手动前往：设置 › 插件 › MyBatis TransQL",
+                        &tr(self.lang, "warn_open_settings", &[]),
                     );
                 }
                 Ok(None)
@@ -492,16 +499,18 @@ mod tests {
 // -----------------------------------------------------------------------
 
 /// 解析 Java 源（编辑器选区优先）并填充 wrapper 状态。
+/// meta/unknown 文案按 `lang` 生成（解析时固化，需重新运行命令切换语言）。
 pub fn load_wrappers(
     src: &str,
     project: Option<&openidea_plugin::host::Project>,
     settings: &ParseSettings,
+    lang: Lang,
 ) -> Vec<WrapperPreview> {
     // 双阶段：先空实体索引解析（拿类名集合），再回读源码构建索引，最后正式解析
-    let first = chain::analyze_source(src, &EntityIndex::new(), settings);
+    let first = chain::analyze_source_lang(src, &EntityIndex::new(), settings, lang);
     let classes = crate::entity::referenced_entities(&first);
     let entities = crate::entity::build_entity_index(project, &classes, &settings.naming, &settings.decor);
-    chain::analyze_source(src, &entities, settings)
+    chain::analyze_source_lang(src, &entities, settings, lang)
 }
 
 /// 解析 Mapper XML 文本文并填充 XML 状态。
@@ -509,7 +518,7 @@ pub fn load_xml(panel: &mut Panel, xml_text: &str) {
     let doc = match xml::parse_document(xml_text) {
         Ok(d) => d,
         Err(e) => {
-            host::notify(NotificationLevel::Warning, "MyBatis TransQL", &format!("XML 解析失败：{e}"));
+            host::notify(NotificationLevel::Warning, "MyBatis TransQL", &tr(panel.lang, "warn_xml_parse", &[e.to_string().as_str()]));
             return;
         }
     };
@@ -541,7 +550,7 @@ pub fn load_log(panel: &mut Panel, text: &str) {
 /// SQL → Java（面板页签）。
 pub fn load_java(panel: &mut Panel, sql: &str, entity: &str) {
     panel.java_entity = entity.to_string();
-    panel.java_last = Some(sqltojava::sql_to_java(sql, Some(entity)));
+    panel.java_last = Some(sqltojava::sql_to_java_lang(sql, Some(entity), panel.lang));
     panel.java_sql = sql.to_string();
 }
 

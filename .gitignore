@@ -3,3 +3,4 @@
 /dist/plugin.wasm
 *.oiplugin
 Cargo.lock.orig
+.temp/

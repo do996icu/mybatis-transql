@@ -1,5 +1,12 @@
 {
   "properties": {
+    "locale": {
+      "type": "string",
+      "title": "界面语言 / UI language",
+      "enum": ["auto", "zh", "en"],
+      "default": "auto",
+      "description": "auto：跟随 IDE 界面语言 | zh：中文 | en：English。命令、通知与面板文案即时生效"
+    },
     "tableNameInference": {
       "type": "string",
       "title": "实体类名 → 表名 推断策略",

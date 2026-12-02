@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use crate::i18n::{Lang, tr};
 use crate::model::*;
 use crate::names;
 
@@ -73,25 +74,25 @@ const WRAPPER_BUILDERS: &[&str] = &[
     "set", "setSql",
 ];
 
-/// 消费方方法 → 语句类型与说明。
+/// 消费方方法 → 语句类型与词典 key（文案见 i18n）。
 fn consumer_kind(name: &str) -> Option<(&'static str, &'static str)> {
     Some(match name {
-        "selectList" | "selectMaps" => ("SELECT", "消费方方法 selectList → SELECT"),
-        "selectOne" => ("SELECT", "消费方方法 selectOne → SELECT"),
-        "selectCount" => ("SELECT", "消费方方法 selectCount → SELECT COUNT(*)"),
-        "selectObjs" => ("SELECT", "消费方方法 selectObjs → SELECT"),
-        "selectPage" | "selectMapsPage" => ("SELECT", "消费方方法 selectPage → SELECT"),
-        "update" => ("UPDATE", "消费方方法 update(…, wrapper) → UPDATE"),
-        "delete" | "remove" => ("DELETE", "消费方方法 delete/remove(wrapper) → DELETE"),
+        "selectList" | "selectMaps" => ("SELECT", "meta_consumed_list"),
+        "selectOne" => ("SELECT", "meta_consumed_one"),
+        "selectCount" => ("SELECT", "meta_consumed_count"),
+        "selectObjs" => ("SELECT", "meta_consumed_objs"),
+        "selectPage" | "selectMapsPage" => ("SELECT", "meta_consumed_page"),
+        "update" => ("UPDATE", "meta_consumed_update"),
+        "delete" | "remove" => ("DELETE", "meta_consumed_delete"),
         _ => return None,
     })
 }
 
-/// 链根工厂族：返回 (语句类型, 根说明)。
-fn root_factory_kind(name: &str) -> Option<(&'static str, String)> {
+/// 链根工厂族：返回 (语句类型, 词典 key)。
+fn root_factory_kind(name: &str) -> Option<(&'static str, &'static str)> {
     match name {
-        "lambdaQuery" | "query" => Some(("SELECT", format!("链根 Wrappers.{}() → SELECT", name))),
-        "lambdaUpdate" => Some(("UPDATE", "链根 Wrappers.lambdaUpdate() → UPDATE".into())),
+        "lambdaQuery" | "query" => Some(("SELECT", "meta_root_factory")),
+        "lambdaUpdate" => Some(("UPDATE", "meta_root_lambda_update")),
         _ => None,
     }
 }
@@ -117,9 +118,19 @@ fn root_new_kind(type_name: &str) -> Option<(&'static str, String)> {
 /// 同一方法内对同一变量（`lqw.eq(...)` × N）的链语句会被**合并为一个预览**；
 /// `if/else` 块内的链调用转为守卫开关（动态条件）。跨方法同名变量依作用域切分。
 pub fn analyze_source(src: &str, entities: &EntityIndex, settings: &ParseSettings) -> Vec<WrapperPreview> {
+    analyze_source_lang(src, entities, settings, Lang::default())
+}
+
+/// 同 [`analyze_source`]，但按指定语言生成 meta/unknown 文案。
+pub fn analyze_source_lang(
+    src: &str,
+    entities: &EntityIndex,
+    settings: &ParseSettings,
+    lang: Lang,
+) -> Vec<WrapperPreview> {
     let stmts = super::expr::parse_java_spanned(src);
     let scope = ScopeMap::build(src);
-    let mut collector = Collector { entities, settings, groups: Vec::new(), previews: Vec::new() };
+    let mut collector = Collector { entities, settings, lang, groups: Vec::new(), previews: Vec::new() };
     for i in 0..stmts.len() {
         let (e, start) = &stmts[i];
         let end = stmts.get(i + 1).map(|(_, s)| *s).unwrap_or(src.len());
@@ -231,6 +242,7 @@ struct VarGroup {
 struct Collector<'a> {
     entities: &'a EntityIndex,
     settings: &'a ParseSettings,
+    lang: Lang,
     groups: Vec<VarGroup>,
     previews: Vec<WrapperPreview>,
 }
@@ -269,7 +281,7 @@ impl<'a> Collector<'a> {
                         }
                         root => {
                             // 内联链（factory/new）直接成预览；守卫包裹由独立处理
-                            let mut p = build_chain_preview(a, Some(e), self.entities, self.settings, Some(region));
+                            let mut p = build_chain_preview(a, Some(e), self.entities, self.settings, self.lang, Some(region));
                             if let (Some(p), Some(g)) = (&mut p, guard) {
                                 guard_wrap_statement(&mut p.statement, g);
                             }
@@ -305,7 +317,7 @@ impl<'a> Collector<'a> {
                     self.push_item(v, block, ChainItem { expr: e.clone(), region, guard: guard.cloned() }, None);
                 }
                 _ => {
-                    let mut p = build_chain_preview(e, None, self.entities, self.settings, Some(region));
+                    let mut p = build_chain_preview(e, None, self.entities, self.settings, self.lang, Some(region));
                     if let (Some(p), Some(g)) = (&mut p, guard) {
                         guard_wrap_statement(&mut p.statement, g);
                     }
@@ -358,7 +370,7 @@ impl<'a> Collector<'a> {
             Some(i) => {
                 // 同名变量出现于另一方法：先结算旧组
                 let old = self.groups.remove(i);
-                self.previews.push(match build_group_preview(&old, self.entities, self.settings) {
+                self.previews.push(match build_group_preview(&old, self.entities, self.settings, self.lang) {
                     Some(p) => p,
                     None => return self.push_item(var, block, item, consumer),
                 });
@@ -372,7 +384,7 @@ impl<'a> Collector<'a> {
     fn finish(mut self) -> Vec<WrapperPreview> {
         let groups = std::mem::take(&mut self.groups);
         for g in groups {
-            if let Some(p) = build_group_preview(&g, self.entities, self.settings) {
+            if let Some(p) = build_group_preview(&g, self.entities, self.settings, self.lang) {
                 self.previews.push(p);
             }
         }
@@ -631,6 +643,7 @@ fn build_chain_preview(
     consumer: Option<&Expr>,
     entities: &EntityIndex,
     settings: &ParseSettings,
+    lang: Lang,
     region: Option<(usize, usize)>,
 ) -> Option<WrapperPreview> {
     let mut kind: Option<&'static str> = None;
@@ -640,7 +653,7 @@ fn build_chain_preview(
     if let Some(Expr::MethodCall { name, .. }) = consumer {
         if let Some((k, why)) = consumer_kind(name) {
             kind = Some(k);
-            meta_parts.push(why.to_string());
+            meta_parts.push(tr(lang, why, &[]));
         }
     }
 
@@ -652,7 +665,7 @@ fn build_chain_preview(
         if let Some(ChainRoot::Factory(n)) = find_chain_root(chain) {
             if let Some((k, note)) = root_factory_kind(&n) {
                 kind = Some(k);
-                meta_parts.push(note);
+                meta_parts.push(tr(lang, note, &[n.as_str()]));
             }
         } else if let Some(ChainRoot::New { type_name, .. }) = find_chain_root(chain) {
             if let Some((k, note)) = root_new_kind(type_name.as_str()) {
@@ -665,11 +678,11 @@ fn build_chain_preview(
     // set/setSql 存在 → UPDATE
     if kind.is_none() && calls.iter().any(|c| matches!(c.name.as_str(), "set" | "setSql")) {
         kind = Some("UPDATE");
-        meta_parts.push("链含 set/setSql → UPDATE".into());
+        meta_parts.push(tr(lang, "meta_set_update", &[]));
     }
     let stmt_kind = kind.unwrap_or("SELECT");
     if kind.is_none() {
-        meta_parts.push("无消费方/根信息 → 按查询链默认 SELECT".into());
+        meta_parts.push(tr(lang, "meta_default_select", &[]));
     }
 
     let main_entity = root_class_hint(chain)
@@ -678,9 +691,9 @@ fn build_chain_preview(
     let mut ctx = ChainCtx { entities, settings, main_entity: main_entity.clone(), toggle_counter: 0 };
     if let Some(m) = &main_entity {
         meta_parts.push(if ctx.entities.contains_key(m) {
-            format!("实体 {} 已解析列", m)
+            tr(lang, "meta_entity_resolved", &[m])
         } else {
-            format!("实体 {} 不可读，按类名推断表名", m)
+            tr(lang, "meta_entity_unreadable", &[m])
         });
     }
 
@@ -706,7 +719,7 @@ fn build_chain_preview(
 
         Some(WrapperPreview {
             statement,
-            meta: meta_parts.join("；"),
+        meta: meta_parts.join(if lang == Lang::Zh { "；" } else { "; " }),
             root_text: root_txt,
             stmt_kind,
             src_region: region,
@@ -719,6 +732,7 @@ fn build_group_preview(
     g: &VarGroup,
     entities: &EntityIndex,
     settings: &ParseSettings,
+    lang: Lang,
 ) -> Option<WrapperPreview> {
     let mut kind: Option<&'static str> = None;
     let mut meta_parts: Vec<String> = Vec::new();
@@ -726,30 +740,30 @@ fn build_group_preview(
     if let Some(cname) = &g.consumer {
         if let Some((k, why)) = consumer_kind(cname) {
             kind = Some(k);
-            meta_parts.push(why.to_string());
+            meta_parts.push(tr(lang, why, &[]));
         }
     }
 
     let all_calls: Vec<ChainCall> = g.items.iter().flat_map(|it| chain_calls(&it.expr)).collect();
     if kind.is_none() && all_calls.iter().any(|c| matches!(c.name.as_str(), "set" | "setSql")) {
         kind = Some("UPDATE");
-        meta_parts.push("链含 set/setSql → UPDATE".into());
+        meta_parts.push(tr(lang, "meta_set_update", &[]));
     }
     let stmt_kind = kind.unwrap_or("SELECT");
     let n_stmts = g.items.len();
     meta_parts.push(if kind.is_none() {
-        format!("同一 Wrapper 变量 {n_stmts} 条语句合并（默认 SELECT）")
+        tr(lang, "meta_merge_default", &[&n_stmts.to_string()])
     } else {
-        format!("{n_stmts} 条语句合并为单链")
+        tr(lang, "meta_merge", &[&n_stmts.to_string()])
     });
 
     let main_entity = infer_main_entity(&all_calls);
     let mut ctx = ChainCtx { entities, settings, main_entity: main_entity.clone(), toggle_counter: 0 };
     if let Some(m) = &main_entity {
         meta_parts.push(if ctx.entities.contains_key(m) {
-            format!("实体 {} 已解析列", m)
+            tr(lang, "meta_entity_resolved", &[m])
         } else {
-            format!("实体 {} 不可读，按类名推断表名", m)
+            tr(lang, "meta_entity_unreadable", &[m])
         });
     }
 
@@ -779,7 +793,7 @@ fn build_group_preview(
                             .map(|t| t.trim().trim_end_matches(';').to_ascii_lowercase().starts_with("limit"))
                             .unwrap_or(false));
                 if untogglable {
-                    st.unknown.push(format!("{}（if 守卫，无开关槽位，未并入渲染）", call_label(call)));
+                    st.unknown.push(tr(lang, "meta_guard_untoggled", &[&call_label(call)]));
                     continue;
                 }
             }
@@ -812,7 +826,7 @@ fn build_group_preview(
         st.select_cols.push(ColumnRef { column_name: "*".into(), function: Some("COUNT".into()), ..Default::default() });
     }
     if guarded_count > 0 {
-        meta_parts.push(format!("if/else 守卫 {guarded_count} 处已转为动态开关"));
+        meta_parts.push(tr(lang, "meta_guards_to_toggles", &[&guarded_count.to_string()]));
     }
 
     let table = ctx.main_table();
@@ -825,7 +839,7 @@ fn build_group_preview(
 
     Some(WrapperPreview {
         statement: finish_statement(stmt_kind, st, table),
-        meta: meta_parts.join("；"),
+        meta: meta_parts.join(if lang == Lang::Zh { "；" } else { "; " }),
         root_text: g.var.clone(),
         stmt_kind,
         src_region: region,
@@ -1838,6 +1852,26 @@ return lqw;"#;
         let p = parse_one(src);
         let s = sql(&p);
         assert!(s.contains("SELECT COUNT(*)"), "{}", s);
+    }
+
+    #[test]
+    fn english_meta_and_separator() {
+        // 英文模式：meta 与分隔符英文化，语句模型不变
+        let src = r#"
+            LambdaQueryWrapper<User> w = new LambdaQueryWrapper<>();
+            w.eq(User::getName, "Tom");
+            w.eq(User::getAge, 18);
+            userMapper.selectList(w);
+        "#;
+        let zh = analyze_source(src, &HashMap::new(), &ParseSettings::default());
+        let en = analyze_source_lang(src, &HashMap::new(), &ParseSettings::default(), crate::i18n::Lang::En);
+        assert_eq!(zh.len(), en.len());
+        assert_eq!(zh[0].stmt_kind, en[0].stmt_kind);
+        assert_eq!(sql(&zh[0]), sql(&en[0]), "SQL 与语言无关");
+        assert!(en[0].meta.contains("consumer selectList"), "{}", en[0].meta);
+        assert!(en[0].meta.contains("merged 2 statements"), "{}", en[0].meta);
+        assert!(!en[0].meta.contains('；'), "{}", en[0].meta);
+        assert!(zh[0].meta.contains("合并"), "{}", zh[0].meta);
     }
 
     #[test]

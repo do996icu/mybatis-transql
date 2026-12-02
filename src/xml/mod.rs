@@ -7,6 +7,8 @@ pub mod parse;
 
 use std::collections::HashMap;
 
+use crate::i18n::{Lang, tr};
+
 pub use parse::{parse_document, XmlElement, XmlNode};
 
 /// 渲染开关与参数回填选项。
@@ -17,11 +19,13 @@ pub struct RenderCtx<'a> {
     pub foreach_items: usize,
     /// 递归深度护栏（include）
     pub depth: usize,
+    /// 警告/说明文案语言
+    pub lang: Lang,
 }
 
 impl<'a> Default for RenderCtx<'a> {
     fn default() -> Self {
-        Self { enabled: None, foreach_items: 2, depth: 0 }
+        Self { enabled: None, foreach_items: 2, depth: 0, lang: Lang::default() }
     }
 }
 
@@ -177,7 +181,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
             match n {
                 XmlNode::Text(t) => {
                     // `#{}` → `?`；`${}` 原样保留 + 提示
-                    let rendered = replace_tokens(t, &mut self.out);
+                    let rendered = replace_tokens(t, self.ctx.lang, &mut self.out);
                     if !rendered.trim().is_empty() {
                         buf.push(rendered.trim().to_string());
                     }
@@ -297,9 +301,10 @@ impl<'a, 'b> Renderer<'a, 'b> {
                     parts.push(if s.is_empty() { "?".to_string() } else { s });
                 }
                 buf.push(format!("{}{}{}", open, parts.join(" "), close));
-                self.out.warns.push(format!(
-                    "foreach collection 静态不可知，按 {} 项展开（item={}），项数可调",
-                    n, item
+                self.out.warns.push(tr(
+                    self.ctx.lang,
+                    "warn_foreach_items",
+                    &[n.to_string().as_str(), item.as_str()],
                 ));
             }
             "bind" => {
@@ -308,7 +313,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
                     if let Some(v) = eval_concat(value) {
                         buf.push(format!("/* bind {} = {} */", name, v));
                     } else {
-                        self.out.warns.push(format!("bind {} 的 value 含运行期引用，未静态求值", name));
+                        self.out.warns.push(tr(self.ctx.lang, "warn_bind_dynamic", &[name]));
                     }
                 }
             }
@@ -320,6 +325,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
                             enabled: self.ctx.enabled,
                             foreach_items: self.ctx.foreach_items,
                             depth: self.ctx.depth + 1,
+                            lang: self.ctx.lang,
                         };
                         let sub = render_nodes(&frag.children, self.mapper, &inner_ctx);
                         self.out.params.extend(sub.params);
@@ -331,12 +337,12 @@ impl<'a, 'b> Renderer<'a, 'b> {
                         }
                     }
                 } else {
-                    self.out.warns.push(format!("未找到 include 片段：{}", refid));
+                    self.out.warns.push(tr(self.ctx.lang, "warn_no_include", &[refid.as_str()]));
                 }
             }
             _ => {
                 // 未知标签：透传文本（自研框架自定义标签容错）
-                let s = replace_tokens(&e.text_content(), &mut self.out);
+                let s = replace_tokens(&e.text_content(), self.ctx.lang, &mut self.out);
                 if !s.trim().is_empty() {
                     buf.push(s.trim().to_string());
                 }
@@ -346,7 +352,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
 }
 
 /// `#{name}` → `?`（收集参数名）；`${expr}` 原样保留 + 注入提示。
-pub fn replace_tokens(text: &str, out: &mut RenderedSql) -> String {
+pub fn replace_tokens(text: &str, lang: Lang, out: &mut RenderedSql) -> String {
     let mut result = String::with_capacity(text.len());
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0usize;
@@ -366,7 +372,7 @@ pub fn replace_tokens(text: &str, out: &mut RenderedSql) -> String {
             if let Some(close) = find_close(&chars, i + 1) {
                 let inner: String = chars[i + 2..close].iter().collect();
                 result.push_str(&format!("${{{}}}", inner));
-                out.warns.push(format!("`${{{}}}` 为直接替换，请确认来源可信（SQL 注入风险）", inner));
+                out.warns.push(tr(lang, "warn_dollar_inject", &[inner.as_str()]));
                 i = close + 1;
                 continue;
             }
@@ -552,7 +558,7 @@ mod tests {
         let el = all_descendants(&doc, "select").pop().unwrap();
         let mut set = std::collections::HashSet::new();
         set.insert("f1".to_string()); // 仅保留 name 条件
-        let r = render_stmt(el, &mapper, &RenderCtx { enabled: Some(&set), foreach_items: 2, depth: 0 });
+        let r = render_stmt(el, &mapper, &RenderCtx { enabled: Some(&set), foreach_items: 2, depth: 0, lang: Lang::Zh });
         assert_eq!(r.sql, "SELECT 1 FROM t WHERE name = ?", "{}", r.sql);
         assert_eq!(r.params, vec!["name"]);
     }
@@ -635,7 +641,7 @@ mod tests {
     #[test]
     fn token_with_modifiers() {
         let mut out = RenderedSql::default();
-        let s = replace_tokens("age = #{age,javaType=int,jdbcType=INTEGER}", &mut out);
+        let s = replace_tokens("age = #{age,javaType=int,jdbcType=INTEGER}", Lang::Zh, &mut out);
         assert_eq!(s, "age = ?");
         assert_eq!(out.params, vec!["age"]);
     }

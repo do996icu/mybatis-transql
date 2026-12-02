@@ -100,31 +100,99 @@
   <nav class="tabs" id="tabs">
     <button class="tab active" data-tab="wrapper">Wrapper</button>
     <button class="tab" data-tab="xml">XML</button>
-    <button class="tab" data-tab="log">日志还原</button>
+    <button class="tab" data-tab="log" data-i18n="tab_log">Log</button>
     <button class="tab" data-tab="java">SQL → Java</button>
   </nav>
   <span class="grow"></span>
-  <button class="btn ghost" id="open-settings" title="打开 IDE 设置（定位到本插件）">⚙ 设置</button>
+  <button class="btn ghost" id="lang-toggle" title="中文 / English">中/EN</button>
+  <button class="btn ghost" id="open-settings" data-i18n-title="tt_settings">⚙ <span data-i18n="settings">Settings</span></button>
 </header>
 
-<div id="bridge-off">未连接到插件宿主（请从 OpenIDEA 的工具窗口打开本面板）。</div>
+<div id="bridge-off" data-i18n="bridge_off">Not connected to the plugin host (open this panel from the OpenIDEA tool window).</div>
 
 <main id="main"></main>
 
 <script>
 // ------------------------------------------------------------------
+// 双语词典（语言由插件 payload 的 lang 字段下发：zh / en）
+// ------------------------------------------------------------------
+var I18N = {
+  zh: {
+    tab_log: '日志还原', settings: '设置', tt_settings: '打开 IDE 设置（定位到本插件）',
+    lang_toggle_tt: '切换中/英文案（会话内；持久请在插件设置中选择）',
+    bridge_off: '未连接到插件宿主（请从 OpenIDEA 的工具窗口打开本面板）。',
+    copied_host: '已复制到系统剪贴板', copied: '已复制', copy: '复制', jump: '定位', jump_tt: '跳转到编辑器对应位置',
+    wrapper_hint: '还没有解析结果。<br>在 Java 文件的 Wrapper 调用处右键 → <b>MyBatis TransQL: 预览 Wrapper 最终 SQL</b><br>或快捷键 <b>Alt+Shift+Q</b>',
+    switch_tt: '切换并跳转到源码对应位置', cols_badge: '{0} 列',
+    meta_basis: '判定依据：', meta_entity: ' · 实体 <code>{0}</code> → 表 <code>{1}</code>',
+    single_line: '单行', multi_line: '多行',
+    dyn_conds: '动态条件（布尔重载）', th_enable: '启用', th_source: '来源', th_fill: '回填值（空 = 保留 ?）',
+    uncheck_note: '取消勾选即从 SQL 中剔除对应条件（面板即时重渲染）',
+    params_title: '参数对照表（{0}）', fill_copy: '回填并复制', unknown_src: '未知来源',
+    xml_hint: '打开 Mapper XML 后右键 → <b>预览 Mapper XML 动态 SQL</b>', locate_stmt: '定位语句', locate_root: '定位链根',
+    dyn_tags: '动态标签（if / when）', th_test: 'test', th_refs: '引用属性',
+    flags_note: 'test 静态不可定值时默认渲染；取消勾选可查看剔除该分支后的 SQL（foreach 集合按 2 项展开）',
+    params_order: '参数（占位符顺序）', th_param: '参数名',
+    log_title: 'SQL 日志还原',
+    log_ph: '粘贴 MyBatis 日志：\nPreparing: SELECT * FROM user WHERE name = ?\nParameters: Tom(String), 18(Integer)\n（也可直接对日志文本运行命令 / 选区优先）',
+    restore: '还原', log_note: 'Parameters 类型标注决定引号与转义；只有 Preparing 时占位符保留',
+    unfilled: '{0} 个占位未回填', paste_hint: '粘贴日志并点击还原',
+    java_title: 'SQL → MyBatis-Plus Wrapper', java_ph: '粘贴 SELECT / UPDATE / DELETE 语句（也支持编辑器选区 + Alt+Shift+J）',
+    entity: '实体类', generate: '生成', java_code: 'Wrapper Java 代码', cannot_gen: '无法生成：'
+  },
+  en: {
+    tab_log: 'Log', settings: 'Settings', tt_settings: 'Open IDE settings (locate this plugin)',
+    lang_toggle_tt: 'Toggle zh/en panel texts (this session; pick a fixed language in plugin settings)',
+    bridge_off: 'Not connected to the plugin host (open this panel from the OpenIDEA tool window).',
+    copied_host: 'Copied to clipboard', copied: 'Copied', copy: 'Copy', jump: 'Locate', jump_tt: 'Jump to the source location in the editor',
+    wrapper_hint: 'No results yet.<br>Right-click a Wrapper call in a Java file → <b>MyBatis TransQL: Preview Wrapper SQL</b><br>or shortcut <b>Alt+Shift+Q</b>',
+    switch_tt: 'Switch and jump to the source location', cols_badge: '{0} cols',
+    meta_basis: 'Basis: ', meta_entity: ' · entity <code>{0}</code> → table <code>{1}</code>',
+    single_line: 'Single line', multi_line: 'Multi-line',
+    dyn_conds: 'Dynamic conditions (boolean overloads)', th_enable: 'On', th_source: 'Source', th_fill: 'Fill value (empty = keep ?)',
+    uncheck_note: 'Uncheck to drop the condition from the SQL (re-rendered instantly)',
+    params_title: 'Parameters ({0})', fill_copy: 'Fill & copy', unknown_src: 'unknown source',
+    xml_hint: 'Open a Mapper XML file, then right-click → <b>Preview Mapper XML SQL</b>', locate_stmt: 'Locate statement', locate_root: 'Locate chain root',
+    dyn_tags: 'Dynamic tags (if / when)', th_test: 'test', th_refs: 'Referenced',
+    flags_note: 'Branches with non-static test render by default; uncheck to see the SQL without that branch (foreach collections expand to 2 items)',
+    params_order: 'Parameters (placeholder order)', th_param: 'Name',
+    log_title: 'SQL log restore',
+    log_ph: 'Paste MyBatis log:\nPreparing: SELECT * FROM user WHERE name = ?\nParameters: Tom(String), 18(Integer)\n(command also works on pasted text; selection wins)',
+    restore: 'Restore', log_note: 'Parameters type hints decide quoting/escaping; placeholders kept when only Preparing is present',
+    unfilled: '{0} placeholders unfilled', paste_hint: 'Paste a log and click Restore',
+    java_title: 'SQL → MyBatis-Plus Wrapper', java_ph: 'Paste a SELECT / UPDATE / DELETE statement (editor selection + Alt+Shift+J also works)',
+    entity: 'Entity', generate: 'Generate', java_code: 'Wrapper Java code', cannot_gen: 'Cannot generate: '
+  }
+};
+function t(key) {
+  var d = I18N[state.lang] || I18N.zh;
+  return d[key] != null ? d[key] : (I18N.zh[key] != null ? I18N.zh[key] : key);
+}
+function tf(key, args) {
+  var s = t(key);
+  args.forEach(function (a, i) { s = s.split('{' + i + '}').join(String(a)); });
+  return s;
+}
+function applyI18n() {
+  document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
+  document.querySelectorAll('[data-i18n]').forEach(function (e) { e.textContent = t(e.dataset.i18n); });
+  document.querySelectorAll('[data-i18n-title]').forEach(function (e) { e.title = t(e.dataset.i18nTitle); });
+  document.title = 'MyBatis TransQL';
+}
+
+// ------------------------------------------------------------------
 // 桥与状态
 // ------------------------------------------------------------------
 var hasHost = !!(window.openidea && window.openidea.postMessage);
-var state = { wrappers: [], selected: 0, xml: null, log: [], java: null, tab: 'wrapper', srcPath: '' };
+var state = { wrappers: [], selected: 0, xml: null, log: [], java: null, tab: 'wrapper', srcPath: '', lang: 'zh', langPinned: false };
 
 function send(obj) {
   if (hasHost) window.openidea.postMessage(JSON.stringify(obj));
 }
 function copy(text) {
   if (!text) return;
-  if (hasHost) { send({ op: 'copy', text: text }); flash('已复制到系统剪贴板'); }
-  else if (navigator.clipboard) { navigator.clipboard.writeText(text).then(function(){ flash('已复制'); }); }
+  if (hasHost) { send({ op: 'copy', text: text }); flash(t('copied_host')); }
+  else if (navigator.clipboard) { navigator.clipboard.writeText(text).then(function(){ flash(t('copied')); }); }
 }
 
 // ------------------------------------------------------------------
@@ -155,14 +223,14 @@ function warnList(items, cls) {
   return el('ul', { class: 'warns ' + (cls || '') }, items.map(function (w) { return el('li', { text: '⚠ ' + w }); }));
 }
 function copyBtn(text) {
-  return el('button', { class: 'btn ghost', text: '复制', onclick: function () { copy(text); } });
+  return el('button', { class: 'btn ghost', text: t('copy'), onclick: function () { copy(text); } });
 }
 function jump(pos, path) {
   if (!pos || !path) return;
   send({ op: 'goto', line: pos[0], col: pos[1], len: pos[2], path: path });
 }
 function jumpBtn(pos, path, title) {
-  return el('button', { class: 'btn ghost', text: title || '定位', title: '跳转到编辑器对应位置', onclick: function () { jump(pos, path); } });
+  return el('button', { class: 'btn ghost', text: title || t('jump'), title: t('jump_tt'), onclick: function () { jump(pos, path); } });
 }
 
 // ------------------------------------------------------------------
@@ -172,7 +240,7 @@ function renderWrapper() {
   var main = document.getElementById('main');
   main.innerHTML = '';
   if (!state.wrappers.length) {
-      main.appendChild(el('div', { class: 'hint', html: '还没有解析结果。<br>在 Java 文件的 Wrapper 调用处右键 → <b>MyBatis TransQL: 预览 Wrapper 最终 SQL</b><br>或快捷键 <b>Alt+Shift+Q</b>' }));
+      main.appendChild(el('div', { class: 'hint', html: t('wrapper_hint') }));
     return;
   }
   // 语句切换
@@ -182,7 +250,7 @@ function renderWrapper() {
       nav.appendChild(el('button', {
         class: 'item' + (i === state.selected ? ' active' : ''),
         text: (i + 1) + '. ' + p.rootText,
-        title: '切换并跳转到源码对应位置',
+        title: t('switch_tt'),
         onclick: function () {
           state.selected = i;
           send({ op: 'wrapper-render', selected: i, enabled: currentEnabled(), fills: currentFills() });
@@ -197,19 +265,19 @@ function renderWrapper() {
   var hd = el('div', { class: 'hd' });
   hd.appendChild(badge(it.stmtKind || 'SELECT'));
   hd.appendChild(el('span', { class: 'title', text: it.rootText || '' }));
-  if (it.rootPos && state.srcPath) hd.appendChild(jumpBtn(it.rootPos, state.srcPath, '定位链根'));
+  if (it.rootPos && state.srcPath) hd.appendChild(jumpBtn(it.rootPos, state.srcPath, t('locate_root')));
   hd.appendChild(el('span', { class: 'grow' }));
-  if ((it.columnCount || 0) > 0) hd.appendChild(badge(it.columnCount + ' 列', 'gray'));
+  if ((it.columnCount || 0) > 0) hd.appendChild(badge(tf('cols_badge', [it.columnCount]), 'gray'));
   hd.appendChild(copyBtn(it.sql));
   card.appendChild(hd);
   var bd = el('div', { class: 'bd' });
-  if (it.meta) bd.appendChild(el('div', { class: 'meta', html: '判定依据：' + esc(it.meta) + ' · 实体 <code>' + esc(it.entityClass) + '</code> → 表 <code>' + esc(it.table) + '</code>' }));
+  if (it.meta) bd.appendChild(el('div', { class: 'meta', html: t('meta_basis') + esc(it.meta) + tf('meta_entity', [esc(it.entityClass), esc(it.table)]) }));
   if (it.sql || it.compactSql) {
     var pre = el('pre', { class: 'sql', text: it.sql });
-    var togglePre = el('button', { class: 'btn ghost', text: it && it.sql && it.sql.indexOf('\n') >= 0 ? '单行' : '多行', onclick: function () {
+    var togglePre = el('button', { class: 'btn ghost', text: it && it.sql && it.sql.indexOf('\n') >= 0 ? t('single_line') : t('multi_line'), onclick: function () {
       var multiline = it.sql && pre.textContent === it.sql;
       pre.textContent = multiline ? it.compactSql : it.sql;
-      togglePre.textContent = multiline ? '多行' : '单行';
+      togglePre.textContent = multiline ? t('multi_line') : t('single_line');
     } });
     hd.appendChild(togglePre);
     bd.appendChild(pre);
@@ -224,10 +292,10 @@ function renderWrapper() {
   var toggles = it.toggles || [];
   if (toggles.length) {
     var tc = el('div', { class: 'card' });
-    tc.appendChild(el('div', { class: 'hd' }, [el('span', { class: 'title', text: '动态条件（布尔重载）' }), el('span', { class: 'grow' })]));
+    tc.appendChild(el('div', { class: 'hd' }, [el('span', { class: 'title', text: t('dyn_conds') }), el('span', { class: 'grow' })]));
     var tb = el('div', { class: 'bd' });
     var grid = el('table', { class: 'grid' });
-    grid.appendChild(el('tr', null, [el('th', { text: '启用' }), el('th', { text: '来源' })]));
+    grid.appendChild(el('tr', null, [el('th', { text: t('th_enable') }), el('th', { text: t('th_source') })]));
     toggles.forEach(function (t, i) {
       var chk = el('input', { class: 'chk', type: 'checkbox' });
       chk.checked = !!t.enabled;
@@ -238,7 +306,7 @@ function renderWrapper() {
       grid.appendChild(el('tr', null, [el('td', null, [chk]), el('td', srcAttrs)]));
     });
     tb.appendChild(grid);
-    tb.appendChild(el('div', { class: 'meta', text: '取消勾选即从 SQL 中剔除对应条件（面板即时重渲染）' }));
+    tb.appendChild(el('div', { class: 'meta', text: t('uncheck_note') }));
     tc.appendChild(tb);
     main.appendChild(tc);
   }
@@ -247,14 +315,14 @@ function renderWrapper() {
   var params = it.params || [];
   if (params.length) {
     var pc = el('div', { class: 'card' });
-    var ph = el('div', { class: 'hd' }, [el('span', { class: 'title', text: '参数对照表（' + params.length + '）' }), el('span', { class: 'grow' })]);
-    ph.appendChild(el('button', { class: 'btn ghost', text: '回填并复制', onclick: reRenderAndCopy }));
+    var ph = el('div', { class: 'hd' }, [el('span', { class: 'title', text: tf('params_title', [params.length]) }), el('span', { class: 'grow' })]);
+    ph.appendChild(el('button', { class: 'btn ghost', text: t('fill_copy'), onclick: reRenderAndCopy }));
     pc.appendChild(ph);
     var pb = el('div', { class: 'bd' });
     var pg = el('table', { class: 'grid' });
-    pg.appendChild(el('tr', null, [el('th', { text: '#', style: 'width:26px' }), el('th', { text: '来源' }), el('th', { text: '回填值（空 = 保留 ?）' })]));
+    pg.appendChild(el('tr', null, [el('th', { text: '#', style: 'width:26px' }), el('th', { text: t('th_source') }), el('th', { text: t('th_fill') })]));
     params.forEach(function (p, i) {
-      var input = el('input', { class: 'in', placeholder: p && p.indexOf && p.indexOf('<') === 0 ? '未知来源' : '' });
+      var input = el('input', { class: 'in', placeholder: p && p.indexOf && p.indexOf('<') === 0 ? t('unknown_src') : '' });
       input.value = (state.fills && state.fills[i]) || '';
       input.dataset.idx = i;
       input.addEventListener('change', reRender);
@@ -299,7 +367,7 @@ function renderXml() {
   var main = document.getElementById('main');
   main.innerHTML = '';
   if (!state.xml || !state.xml.current) {
-    main.appendChild(el('div', { class: 'hint', html: '打开 Mapper XML 后右键 → <b>预览 Mapper XML 动态 SQL</b>' }));
+    main.appendChild(el('div', { class: 'hint', html: t('xml_hint') }));
     return;
   }
   var x = state.xml;
@@ -316,7 +384,7 @@ function renderXml() {
   selStmts.addEventListener('change', function () { send({ op: 'xml-render', stmtId: selStmts.value, enabled: xmlEnabled() }); });
   hd.appendChild(badge('XML'));
   hd.appendChild(selStmts);
-  if (cur.pos && x.srcPath) hd.appendChild(jumpBtn(cur.pos, x.srcPath, '定位语句'));
+  if (cur.pos && x.srcPath) hd.appendChild(jumpBtn(cur.pos, x.srcPath, t('locate_stmt')));
   hd.appendChild(el('span', { class: 'grow' }));
   hd.appendChild(copyBtn(cur.sql));
   card.appendChild(hd);
@@ -330,10 +398,10 @@ function renderXml() {
   var flags = cur.flags || [];
   if (flags.length) {
     var fc = el('div', { class: 'card' });
-    fc.appendChild(el('div', { class: 'hd' }, [el('span', { class: 'title', text: '动态标签（if / when）' })]));
+    fc.appendChild(el('div', { class: 'hd' }, [el('span', { class: 'title', text: t('dyn_tags') })]));
     var fb = el('div', { class: 'bd' });
     var g = el('table', { class: 'grid' });
-    g.appendChild(el('tr', null, [el('th', { text: '启用', style: 'width:40px' }), el('th', { text: 'test' }), el('th', { text: '引用属性' })]));
+    g.appendChild(el('tr', null, [el('th', { text: t('th_enable'), style: 'width:40px' }), el('th', { text: t('th_test') }), el('th', { text: t('th_refs') })]));
     flags.forEach(function (f) {
       var chk = el('input', { class: 'chk', type: 'checkbox' });
       chk.checked = !!f.enabled;
@@ -341,7 +409,7 @@ function renderXml() {
       g.appendChild(el('tr', null, [el('td', null, [chk]), el('td', { class: 'src', text: f.test }), el('td', { class: 'meta', text: (f.refs || []).join(', ') })]));
     });
     fb.appendChild(g);
-    fb.appendChild(el('div', { class: 'meta', text: 'test 静态不可定值时默认渲染；取消勾选可查看剔除该分支后的 SQL（foreach 集合按 2 项展开）' }));
+    fb.appendChild(el('div', { class: 'meta', text: t('flags_note') }));
     fc.appendChild(fb);
     main.appendChild(fc);
   }
@@ -349,10 +417,10 @@ function renderXml() {
   // 参数
   if ((cur.params || []).length) {
     var pc = el('div', { class: 'card' });
-    pc.appendChild(el('div', { class: 'hd' }, [el('span', { class: 'title', text: '参数（占位符顺序）' }), el('span', { class: 'grow' }), copyBtn(cur.params.join(', '))]));
+    pc.appendChild(el('div', { class: 'hd' }, [el('span', { class: 'title', text: t('params_order') }), el('span', { class: 'grow' }), copyBtn(cur.params.join(', '))]));
     var pb = el('div', { class: 'bd' });
     var pg = el('table', { class: 'grid' });
-    pg.appendChild(el('tr', null, [el('th', { text: '#', style: 'width:26px' }), el('th', { text: '参数名' })]));
+    pg.appendChild(el('tr', null, [el('th', { text: '#', style: 'width:26px' }), el('th', { text: t('th_param') })]));
     (cur.params || []).forEach(function (p, i) { pg.appendChild(el('tr', null, [el('td', { text: String(i + 1) }), el('td', { class: 'src', text: p })])); });
     pb.appendChild(pg);
     pc.appendChild(pb);
@@ -375,13 +443,13 @@ function renderLog() {
   var main = document.getElementById('main');
   main.innerHTML = '';
   var top = el('div', { class: 'card' });
-  top.appendChild(el('div', { class: 'hd' }, [el('span', { class: 'title', text: 'SQL 日志还原' })]));
+  top.appendChild(el('div', { class: 'hd' }, [el('span', { class: 'title', text: t('log_title') })]));
   var tb = el('div', { class: 'bd' });
-  var ta = el('textarea', { class: 'in', rows: 5, placeholder: "粘贴 MyBatis 日志：\nPreparing: SELECT * FROM user WHERE name = ?\nParameters: Tom(String), 18(Integer)\n（也可直接对日志文本运行命令 / 选区优先）" });
+  var ta = el('textarea', { class: 'in', rows: 5, placeholder: t('log_ph') });
   tb.appendChild(ta);
   tb.appendChild(el('div', { class: 'pair' }, [
-    el('button', { class: 'btn primary', text: '还原', onclick: function () { send({ op: 'restore-log-input', text: ta.value }); } }),
-    el('span', { class: 'meta', text: 'Parameters 类型标注决定引号与转义；只有 Preparing 时占位符保留' })
+    el('button', { class: 'btn primary', text: t('restore'), onclick: function () { send({ op: 'restore-log-input', text: ta.value }); } }),
+    el('span', { class: 'meta', text: t('log_note') })
   ], null));
   top.appendChild(tb);
   main.appendChild(top);
@@ -390,7 +458,7 @@ function renderLog() {
     var card = el('div', { class: 'card' });
     var hd = el('div', { class: 'hd' });
     hd.appendChild(badge('#' + (idx + 1)));
-    if (it.unfilled > 0) hd.appendChild(badge(it.unfilled + ' 个占位未回填', 'warn'));
+    if (it.unfilled > 0) hd.appendChild(badge(tf('unfilled', [it.unfilled]), 'warn'));
     hd.appendChild(el('span', { class: 'grow' }));
     hd.appendChild(copyBtn(it.sql));
     card.appendChild(hd);
@@ -398,7 +466,7 @@ function renderLog() {
     main.appendChild(card);
   });
   if (!(state.log || []).length && !ta.value) {
-    main.appendChild(el('div', { class: 'hint', text: '粘贴日志并点击还原' }));
+    main.appendChild(el('div', { class: 'hint', text: t('paste_hint') }));
   }
 }
 
@@ -409,15 +477,15 @@ function renderJava() {
   var main = document.getElementById('main');
   main.innerHTML = '';
   var top = el('div', { class: 'card' });
-  top.appendChild(el('div', { class: 'hd' }, [el('span', { class: 'title', text: 'SQL → MyBatis-Plus Wrapper' })]));
+  top.appendChild(el('div', { class: 'hd' }, [el('span', { class: 'title', text: t('java_title') })]));
   var tb = el('div', { class: 'bd' });
-  var ta = el('textarea', { class: 'in', rows: 4, placeholder: '粘贴 SELECT / UPDATE / DELETE 语句（也支持编辑器选区 + Alt+Shift+J）' });
+  var ta = el('textarea', { class: 'in', rows: 4, placeholder: t('java_ph') });
   ta.value = state.javaSql || '';
   tb.appendChild(ta);
   tb.appendChild(el('div', { class: 'pair' }, [
-    el('label', { text: '实体类' }),
+    el('label', { text: t('entity') }),
     el('input', { class: 'in pair', id: 'java-entity', value: (state.java && state.java.entity) || 'Entity' }),
-    el('button', { class: 'btn primary', text: '生成', onclick: function () {
+    el('button', { class: 'btn primary', text: t('generate'), onclick: function () {
       state.javaSql = ta.value;
       send({ op: 'sql-to-java', sql: ta.value, entity: document.getElementById('java-entity').value });
     } })
@@ -428,7 +496,7 @@ function renderJava() {
   var j = state.java;
   if (j && j.code) {
     var card = el('div', { class: 'card' });
-    var hd = el('div', { class: 'hd' }, [el('span', { class: 'title', text: 'Wrapper Java 代码' }), el('span', { class: 'grow' }), copyBtn(j.code)]);
+    var hd = el('div', { class: 'hd' }, [el('span', { class: 'title', text: t('java_code') }), el('span', { class: 'grow' }), copyBtn(j.code)]);
     card.appendChild(hd);
     var bd = el('div', { class: 'bd' });
     bd.appendChild(el('pre', { class: 'java', text: j.code }));
@@ -437,7 +505,7 @@ function renderJava() {
     card.appendChild(bd);
     main.appendChild(card);
   } else if (j) {
-    main.appendChild(el('div', { class: 'hint', html: '无法生成：' + esc((j.notes || []).join('；')) }));
+    main.appendChild(el('div', { class: 'hint', html: t('cannot_gen') + esc((j.notes || []).join('；')) }));
   }
 }
 
@@ -459,6 +527,14 @@ document.getElementById('tabs').addEventListener('click', function (e) {
 document.getElementById('open-settings').addEventListener('click', function () {
   if (hasHost) send({ op: 'open-settings' });
 });
+document.getElementById('lang-toggle').title = I18N.zh.lang_toggle_tt;
+document.getElementById('lang-toggle').addEventListener('click', function () {
+  // 中/EN 会话内切换；持久化请在设置 → MyBatis TransQL → 界面语言中选择
+  state.lang = state.lang === 'zh' ? 'en' : 'zh';
+  state.langPinned = true;
+  applyI18n();
+  render();
+});
 
 // ------------------------------------------------------------------
 // 消息处理（show / updated）
@@ -466,6 +542,11 @@ document.getElementById('open-settings').addEventListener('click', function () {
 function onMsg(text) {
   var v;
   try { v = JSON.parse(text); } catch (e) { return; }
+  if ((v.lang === 'zh' || v.lang === 'en') && !state.langPinned) {
+    var changed = state.lang !== v.lang;
+    state.lang = v.lang;
+    if (changed) applyI18n();
+  }
   if (v.type === 'show') {
     state.tab = v.tab || 'wrapper';
     applyData(v.tab, v.data);
@@ -509,6 +590,7 @@ if (window.openidea && window.openidea.onThemeChange) {
   try { window.openidea.onThemeChange(function (t) { document.documentElement.style.colorScheme = t.dark ? 'dark' : 'light'; }); } catch (e) {}
 }
 
+applyI18n();
 render();
 </script>
 </body>

@@ -7,6 +7,7 @@
 //!  - `enabled_condition_ids`（None = 按各条件 toggle 默认）过滤动态条件
 //!  - 未指定 SELECT 列且实体列已知 → 展开全列；实体不可知 → `*`
 
+use crate::i18n::tr;
 use crate::model::*;
 
 /// 渲染产物：SQL + 参数来源（与 `?` 一一对应）+ 回填提示。
@@ -28,7 +29,7 @@ impl GeneratedSql {
 /// 用户回填的参数值（与渲染顺序对齐；None = 保留 `?`）。
 pub type ParamFill<'a> = &'a [Option<String>];
 
-/// 渲染上下文：动态条件开关 + 参数回填 + 紧凑模式。
+/// 渲染上下文：动态条件开关 + 参数回填 + 紧凑模式 + 文案语言。
 #[derive(Clone, Copy)]
 pub struct RenderOptions<'a> {
     /// None = 按 toggle.defaultEnabled；Some = 仅渲染 id 在集合内（或无 toggle）的条件
@@ -37,11 +38,13 @@ pub struct RenderOptions<'a> {
     pub param_fill: Option<ParamFill<'a>>,
     /// 紧凑模式：子句单行连接
     pub compact: bool,
+    /// SQL 内注释文案语言
+    pub lang: crate::i18n::Lang,
 }
 
 impl<'a> Default for RenderOptions<'a> {
     fn default() -> Self {
-        Self { enabled_condition_ids: None, param_fill: None, compact: false }
+        Self { enabled_condition_ids: None, param_fill: None, compact: false, lang: crate::i18n::Lang::default() }
     }
 }
 
@@ -370,7 +373,7 @@ fn generate_update(
             sb.push_str(&format!("LIMIT {}", render_value(&limit.count, opts, params, hints)));
         } else {
             sb.push_str(nl);
-            sb.push_str("/* 联表/带别名 UPDATE 不支持 LIMIT，未渲染 */");
+            sb.push_str(&tr(opts.lang, "sqlc_update_limit", &[]));
         }
     }
     sb
@@ -545,6 +548,7 @@ pub fn render_condition(
                 enabled_condition_ids: if toggle.is_some() { None } else { opts.enabled_condition_ids },
                 param_fill: opts.param_fill,
                 compact: true,
+                lang: opts.lang,
             };
             let inner = render_condition_list(children, *connector, false, &child_opts, params, hints);
             if inner.is_empty() {

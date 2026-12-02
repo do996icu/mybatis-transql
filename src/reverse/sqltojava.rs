@@ -6,6 +6,7 @@
 //!  - UPDATE/DELETE：SET 值 / WHERE → UpdateWrapper / QueryWrapper
 //!  - 子查询条件 → inSql / apply 透传；复杂函数列/JOIN → notes 降级说明
 
+use crate::i18n::{Lang, tr};
 use crate::names;
 
 #[derive(Clone, Debug, Default)]
@@ -169,14 +170,20 @@ fn jl(s: &str) -> String {
 // ---------------------------------------------------------------------------
 
 pub fn sql_to_java(sql: &str, entity: Option<&str>) -> GeneratedJava {
+    sql_to_java_lang(sql, entity, Lang::default())
+}
+
+/// 同 [`sql_to_java`]，但按指定语言生成 notes 文案。
+pub fn sql_to_java_lang(sql: &str, entity: Option<&str>, lang: Lang) -> GeneratedJava {
     let toks = lex_sql(sql);
-    let mut p = SqlParser { toks, pos: 0 };
+    let mut p = SqlParser { toks, pos: 0, lang };
     p.parse_statement(entity.unwrap_or("Entity"))
 }
 
 struct SqlParser {
     toks: Vec<SqlTok>,
     pos: usize,
+    lang: Lang,
 }
 
 impl SqlParser {
@@ -230,12 +237,12 @@ impl SqlParser {
             // SELECT 列（到 FROM）
             let cols = self.parse_select_columns();
             if !self.eat_kw("FROM") {
-                out.notes.push("未找到 FROM 子句，按无表语句处理".into());
+                out.notes.push(tr(self.lang, "note_no_from", &[]));
                 return out;
             }
             let table = self.scan_until_keyword(&["WHERE", "GROUP", "ORDER", "LIMIT"]);
             if table.to_ascii_uppercase().contains(" JOIN ") || table.to_ascii_uppercase().contains(',') {
-                out.notes.push("联表/多表 FROM 暂不映射为 MPJ 代码，FROM 原样透传（建议 apply 或 MPJ 手写）".into());
+                out.notes.push(tr(self.lang, "note_join_raw", &[]));
             }
             let where_ = if self.eat_kw("WHERE") { self.parse_conditions() } else { vec![] };
             let mut group_by = Vec::new();
@@ -275,19 +282,19 @@ impl SqlParser {
             let mut select_items: Vec<String> = Vec::new();
             if distinct {
                 select_items.push(jl("DISTINCT"));
-                out.notes.push("DISTINCT 通过 select(\"DISTINCT\") 前缀近似，请运行前核对".into());
+                out.notes.push(tr(self.lang, "note_distinct", &[]));
             }
             select_items.extend(cols.iter().map(|c| jl(c)));
             if !select_items.is_empty() {
                 b.line(format!(".select({})", select_items.join(", ")), 1);
             }
-            emit_where(&mut b, &where_, &mut out);
+            emit_where(&mut b, &where_, self.lang, &mut out);
             for g in group_by {
                 b.line(format!(".groupBy({})", jl(&g)), 1);
             }
             if let Some(h) = having {
                 b.line(format!(".having({})", jl(&h)), 1);
-                out.notes.push("HAVING 以原样片段透传（apply/having 语义）".into());
+                out.notes.push(tr(self.lang, "note_having", &[]));
             }
             for (col, asc) in order_by {
                 let m = if asc { "orderByAsc" } else { "orderByDesc" };
@@ -347,9 +354,9 @@ impl SqlParser {
             }
             for r in raw_sets {
                 b.line(format!(".setSql({})", jl(&r)), 1);
-                out.notes.push(format!("`{}` 中的表达式值以 setSql 透传", r));
+                out.notes.push(tr(self.lang, "note_setsql_expr", &[r.as_str()]));
             }
-            emit_where(&mut b, &where_, &mut out);
+            emit_where(&mut b, &where_, self.lang, &mut out);
             b.finish();
             out.code = b.code;
             return out;
@@ -360,16 +367,16 @@ impl SqlParser {
             let where_ = if self.eat_kw("WHERE") { self.parse_conditions() } else { vec![] };
             let mut b = JavaBuilder::new();
             b.line(format!("QueryWrapper<{}> wrapper = new QueryWrapper<{}>()", entity, entity), 0);
-            emit_where(&mut b, &where_, &mut out);
+            emit_where(&mut b, &where_, self.lang, &mut out);
             b.finish();
             out.code = b.code;
             return out;
         }
         if self.eat_kw("INSERT") {
-            out.notes.push("INSERT 语句不在 SQL → Java 的映射范围（MyBatis-Plus 走实体 insert）".into());
+            out.notes.push(tr(self.lang, "note_insert", &[]));
             return out;
         }
-        out.notes.push("无法识别语句类型（需 SELECT / UPDATE / DELETE 开头）".into());
+        out.notes.push(tr(self.lang, "note_unknown_stmt", &[]));
         out
     }
 
@@ -683,7 +690,7 @@ fn render_tokens(toks: &[SqlTok]) -> String {
     out.replace(" (", "(").replace("( ", "(").replace(" )", ")").replace(" =", "=").replace("= ", "=").replace(" ,", ",").replace(", ", ", ").replace("  ", " ").trim().to_string()
 }
 
-fn emit_where(b: &mut JavaBuilder, conds: &[Cond], out: &mut GeneratedJava) {
+fn emit_where(b: &mut JavaBuilder, conds: &[Cond], lang: Lang, out: &mut GeneratedJava) {
     for c in conds {
         match c {
             Cond::Cmp { col, op, val } => {
@@ -696,14 +703,14 @@ fn emit_where(b: &mut JavaBuilder, conds: &[Cond], out: &mut GeneratedJava) {
                     "<" => "lt",
                     "<=" => "le",
                     other => {
-                        out.notes.push(format!("操作符 {} 以 apply 透传", other));
+                        out.notes.push(tr(lang, "note_op_apply", &[other]));
                         b.line(format!(".apply({})", jl(&format!("{} {} {}", col, other, val.java_literal()))), 1);
                         continue;
                     }
                 };
                 b.line(format!(".{}({}, {})", method, jl(col), val.java_literal()), 1);
                 if matches!(val, Value::Expr(_)) {
-                    out.notes.push(format!("`{}` 的值为子查询/表达式，请人工核对", col));
+                    out.notes.push(tr(lang, "note_expr_value", &[col]));
                 }
             }
             Cond::IsNull { col, negated } => {
@@ -735,7 +742,7 @@ fn emit_where(b: &mut JavaBuilder, conds: &[Cond], out: &mut GeneratedJava) {
             }
             Cond::Raw { text } => {
                 if !text.trim().is_empty() {
-                    out.notes.push(format!("`{}` 结构暂不支持自动映射，以 apply 透传", text));
+                    out.notes.push(tr(lang, "note_raw_cond", &[text]));
                     b.line(format!(".apply({})", jl(text)), 1);
                 }
             }
@@ -744,7 +751,7 @@ fn emit_where(b: &mut JavaBuilder, conds: &[Cond], out: &mut GeneratedJava) {
                 // or 组用无参 .or() 链接（外层包 and / not），and 组直接链。
                 let parts: Vec<String> = children
                     .iter()
-                    .map(|c| cond_inline_text(c, out))
+                    .map(|c| cond_inline_text(c, lang, out))
                     .filter(|s| !s.is_empty())
                     .collect();
                 if parts.is_empty() {
@@ -766,7 +773,7 @@ fn emit_where(b: &mut JavaBuilder, conds: &[Cond], out: &mut GeneratedJava) {
 }
 
 /// 单条件的内联链文本（`.eq("a", 1)` 形态；组递归）。
-fn cond_inline_text(c: &Cond, out: &mut GeneratedJava) -> String {
+fn cond_inline_text(c: &Cond, lang: Lang, out: &mut GeneratedJava) -> String {
     match c {
         Cond::Cmp { col, op, val } => {
             let method = match op.as_str() {
@@ -777,12 +784,12 @@ fn cond_inline_text(c: &Cond, out: &mut GeneratedJava) -> String {
                 "<" => "lt",
                 "<=" => "le",
                 other => {
-                    out.notes.push(format!("操作符 {} 以 apply 透传", other));
+                    out.notes.push(tr(lang, "note_op_apply", &[other]));
                     return format!(".apply({})", jl(&format!("{} {} {}", col, other, val.java_literal())));
                 }
             };
             if matches!(val, Value::Expr(_)) {
-                out.notes.push(format!("`{}` 的值为子查询/表达式，请人工核对", col));
+                out.notes.push(tr(lang, "note_expr_value", &[col]));
             }
             format!(".{}({}, {})", method, jl(col), val.java_literal())
         }
@@ -816,22 +823,14 @@ fn cond_inline_text(c: &Cond, out: &mut GeneratedJava) -> String {
             if text.trim().is_empty() {
                 return String::new();
             } else {
-                out.notes.push(format!("`{}` 结构暂不支持自动映射，以 apply 透传", text));
+                out.notes.push(tr(lang, "note_raw_cond", &[text]));
                 format!(".apply({})", jl(text))
-            }
-        }
-        Cond::Raw { text } => {
-            if text.trim().is_empty() {
-                String::new()
-            } else {
-                out.notes.push(format!("`{}` 结构暂不支持自动映射，以 apply 透传", text));
-                format!(".apply(\"{}\")", text)
             }
         }
         Cond::Group { negated, connector, children } => {
             let parts: Vec<String> = children
                 .iter()
-                .map(|c| cond_inline_text(c, out))
+                .map(|c| cond_inline_text(c, lang, out))
                 .filter(|s| !s.is_empty())
                 .collect();
             if parts.is_empty() {
@@ -1051,5 +1050,16 @@ mod tests {
     fn column_to_property_camel() {
         assert_eq!(column_to_property("create_time"), "createTime");
         assert_eq!(column_to_property("id"), "id");
+    }
+
+    #[test]
+    fn english_notes_and_code_unaffected() {
+        // 英文模式：notes 为英文，生成代码本身不受语言影响
+        let zh = sql_to_java("SELECT id FROM t WHERE dept_id IN (SELECT did FROM rel WHERE type = 3)", None);
+        let en = sql_to_java_lang("SELECT id FROM t WHERE dept_id IN (SELECT did FROM rel WHERE type = 3)", None, crate::i18n::Lang::En);
+        assert_eq!(zh.code, en.code, "生成代码与语言无关");
+        assert!(en.notes.iter().all(|n| !n.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))), "{:?}", en.notes);
+        assert!(en.notes.iter().any(|n| n.contains("auto-mapped") || n.contains("subquery")), "{:?}", en.notes);
+        assert!(zh.notes.iter().any(|n| n.contains("自动映射") || n.contains("子查询")), "{:?}", zh.notes);
     }
 }

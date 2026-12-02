@@ -1,10 +1,13 @@
 id = "felix.mybatis-transql"
 name = "MyBatis TransQL"
-version = "0.1.1"
+version = "0.2.0"
 description = "写代码时就看见最终 SQL：MyBatis-Plus Wrapper 链静态还原 SELECT / UPDATE / DELETE，动态条件可勾选、参数可回填；MyBatis XML 动态标签渲染、SQL 日志一键还原、SQL 反向生成 Wrapper Java 代码。全部本机解析，不联库、不启服务，按 OpenIDEA 插件模型实现。"
 authors = ["felix"]
 license = "Apache-2.0"
-change-notes = """0.1.1 — SQL→Java 生成修复
+change-notes = """0.2.0 — UI 双语（中/英）
+· 面板界面、提示与生成说明支持中英双语；跟随 IDE 语言，可在设置中强制指定（auto/中文/English）
+· 命令标题与状态栏提示由 IDE 按语言翻译（locales catalog）
+0.1.1 — SQL→Java 生成修复
 · 链式调用直接挂在构造器上（不再分号断链，javac 可直接编译）
 · Java 字符串字面量转义：双引号、反斜杠、控制字符
 0.1.0 — 首个版本
@@ -27,28 +30,28 @@ optional = ["editor.write", "clipboard"]
 
 [[contributes.commands]]
 id = "open"
-title = "MyBatis TransQL: 打开面板"
+title = "MyBatis TransQL: Open panel"
 category = "MyBatis TransQL"
 
 [[contributes.commands]]
 id = "preview-wrapper"
-title = "MyBatis TransQL: 预览 Wrapper 最终 SQL"
+title = "MyBatis TransQL: Preview Wrapper SQL"
 category = "MyBatis TransQL"
 when = "editorFocus"
 
 [[contributes.commands]]
 id = "preview-xml"
-title = "MyBatis TransQL: 预览 Mapper XML 动态 SQL"
+title = "MyBatis TransQL: Preview Mapper XML SQL"
 category = "MyBatis TransQL"
 
 [[contributes.commands]]
 id = "restore-log"
-title = "MyBatis TransQL: 还原 SQL 日志参数"
+title = "MyBatis TransQL: Restore SQL log"
 category = "MyBatis TransQL"
 
 [[contributes.commands]]
 id = "sql-to-java"
-title = "MyBatis TransQL: 选中的 SQL 转 Java"
+title = "MyBatis TransQL: SQL to Java"
 category = "MyBatis TransQL"
 when = "editorFocus"
 
@@ -92,7 +95,7 @@ schema = "settings.schema.json"
 [[contributes.statusBar]]
 id = "mybatis-transql.status"
 text = "SQL"
-tooltip = "MyBatis TransQL：点击打开 SQL 预览面板"
+tooltip = "MyBatis TransQL: click to open the SQL preview panel"
 command = "open"
 align = "right"
 priority = 500

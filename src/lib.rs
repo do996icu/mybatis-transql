@@ -7,6 +7,7 @@
 //! 按 OpenIDEA 的 WASM 插件模型实现（文本级静态分析，无 PSI/agent）。
 
 pub mod entity;
+pub mod i18n;
 pub mod java;
 pub mod model;
 pub mod names;
@@ -21,6 +22,8 @@ use openidea_plugin::views::{View, ViewEvent, Views, Viewport};
 use java::chain::ParseSettings;
 use names::{TableDecor, TableNaming};
 use panel::Panel;
+
+use i18n::tr;
 
 pub struct Main {
     panel: Panel,
@@ -82,21 +85,23 @@ impl Plugin for Main {
                 Ok(None)
             }
             "preview-wrapper" => {
-                let editor = ctx.editor().ok_or_else(|| Error::Invalid("请先打开一个 Java 文件".into()))?;
+                let lang = i18n::current();
+                self.panel.lang = lang;
+                let editor = ctx.editor().ok_or_else(|| Error::Invalid(tr(lang, "err_open_java", &[])))?;
                 let text = Self::editor_text(&editor)?;
                 if text.trim().is_empty() {
-                    return Err(Error::Invalid("编辑器内容为空".into()));
+                    return Err(Error::Invalid(tr(lang, "err_editor_empty", &[])));
                 }
                 let settings = Self::parse_settings();
                 // 定位用文档全文（选区解析时 needle 仍是全文子串，位置才准）
                 self.panel.src_path = editor.path();
                 self.panel.src_text = editor.document().map(|d| d.text).unwrap_or_default();
-                let previews = panel::load_wrappers(&text, ctx.project().as_ref(), &settings);
+                let previews = panel::load_wrappers(&text, ctx.project().as_ref(), &settings, lang);
                 if previews.is_empty() {
                     host::notify(
                         NotificationLevel::Warning,
                         "MyBatis TransQL",
-                        "未识别到 Wrapper 链（支持 new/变量链、eq/in/like/between/and/or 等方法族）",
+                        &tr(lang, "warn_no_wrapper", &[]),
                     );
                     return Ok(None);
                 }
@@ -105,17 +110,19 @@ impl Plugin for Main {
                 self.panel.selected_wrapper = 0;
                 self.panel.tab = "wrapper".into();
                 self.show()?;
-                Ok(Some(format!("解析到 {n} 条 Wrapper 链，已在面板展示")))
+                Ok(Some(tr(lang, "ok_parsed_chains", &[n.to_string().as_str()])))
             }
             "preview-xml" => {
-                let editor = ctx.editor().ok_or_else(|| Error::Invalid("请先打开一个 Mapper XML 文件".into()))?;
+                let lang = i18n::current();
+                self.panel.lang = lang;
+                let editor = ctx.editor().ok_or_else(|| Error::Invalid(tr(lang, "err_open_xml", &[])))?;
                 let path = editor.path();
                 if !path.to_lowercase().ends_with(".xml") {
-                    return Err(Error::Invalid(format!("当前文件不是 XML：{path}")));
+                    return Err(Error::Invalid(tr(lang, "err_not_xml", &[path.as_str()])));
                 }
                 let text = Self::editor_text(&editor)?;
                 if text.trim().is_empty() {
-                    return Err(Error::Invalid("编辑器内容为空".into()));
+                    return Err(Error::Invalid(tr(lang, "err_editor_empty", &[])));
                 }
                 let mut panel = std::mem::take(&mut self.panel);
                 panel.xml_src_path = path;
@@ -126,7 +133,7 @@ impl Plugin for Main {
                     host::notify(
                         NotificationLevel::Warning,
                         "MyBatis TransQL",
-                        "该 XML 中未找到 select/insert/update/delete 语句",
+                        &tr(lang, "warn_no_xml_stmt", &[]),
                     );
                     return Ok(None);
                 }
@@ -136,6 +143,8 @@ impl Plugin for Main {
                 Ok(None)
             }
             "restore-log" => {
+                let lang = i18n::current();
+                self.panel.lang = lang;
                 let text = match ctx.editor() {
                     Some(editor) => {
                         let t = Self::editor_text(&editor)?;
@@ -148,7 +157,7 @@ impl Plugin for Main {
                     None => String::new(),
                 };
                 let text = if text.trim().is_empty() {
-                    match host::input_multiline("粘贴 SQL 日志（Preparing / Parameters）", None)? {
+                    match host::input_multiline(&tr(lang, "prompt_paste_log", &[]), None)? {
                         Some(t) => t,
                         None => return Ok(None),
                     }
@@ -156,10 +165,11 @@ impl Plugin for Main {
                     text
                 };
                 let mut panel = std::mem::take(&mut self.panel);
+                panel.lang = lang;
                 panel::load_log(&mut panel, &text);
                 if panel.log_items.is_empty() {
                     self.panel = panel;
-                    host::notify(NotificationLevel::Warning, "MyBatis TransQL", "未识别到 Preparing/Parameters 日志对");
+                    host::notify(NotificationLevel::Warning, "MyBatis TransQL", &tr(lang, "warn_no_log_pair", &[]));
                     return Ok(None);
                 }
                 panel.tab = "log".into();
@@ -168,6 +178,7 @@ impl Plugin for Main {
                 Ok(None)
             }
             "sql-to-java" => {
+                let lang = i18n::current();
                 let mut sql = String::new();
                 if let Some(editor) = ctx.editor() {
                     let doc = editor.document()?;
@@ -178,7 +189,7 @@ impl Plugin for Main {
                     }
                 }
                 if sql.trim().is_empty() {
-                    sql = match host::input_multiline("粘贴 SQL（SELECT / UPDATE / DELETE）", None)? {
+                    sql = match host::input_multiline(&tr(lang, "prompt_paste_sql", &[]), None)? {
                         Some(t) => t,
                         None => return Ok(None),
                     };
@@ -188,6 +199,7 @@ impl Plugin for Main {
                 }
                 let entity = host::setting_string("defaultEntityClass").unwrap_or_else(|| "Entity".into());
                 let mut panel = std::mem::take(&mut self.panel);
+                panel.lang = lang;
                 panel::load_java(&mut panel, &sql, &entity);
                 panel.tab = "java".into();
                 self.panel = panel;
@@ -205,7 +217,7 @@ impl Views for Main {
             return Err(Error::NotFound(view.into()));
         }
         // 面板的 UI 由 web/index.html 渲染
-        Ok(View::message("MyBatis TransQL 面板由插件页面渲染"))
+        Ok(View::message(&tr(i18n::current(), "view_message", &[])))
     }
 
     fn handle(&mut self, view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
