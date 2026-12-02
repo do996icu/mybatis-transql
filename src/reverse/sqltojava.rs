@@ -130,12 +130,38 @@ enum Value {
 impl Value {
     fn java_literal(&self) -> String {
         match self {
-            Value::Str(s) => format!("\"{}\"", s),
+            Value::Str(s) => jl(s),
             Value::Num(n) => n.clone(),
             Value::Null => "null".into(),
             Value::Expr(e) => e.clone(),
         }
     }
+}
+
+/// 转义 Java 字符串字面量内容：双引号、反斜杠与控制字符。
+fn escape_java_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 || (c as u32) == 0x7f => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// 带引号并转义的 Java 字符串字面量。
+fn jl(s: &str) -> String {
+    format!("\"{}\"", escape_java_string(s))
 }
 
 // ---------------------------------------------------------------------------
@@ -243,33 +269,35 @@ impl SqlParser {
                 limit = Some(a);
             }
 
-            // ---- 生成 ----
+            // ---- 生成：链式调用直接挂构造器，末行统一补分号 ----
             let mut b = JavaBuilder::new();
-            b.line(format!("QueryWrapper<{}> wrapper = new QueryWrapper<>();", entity), 0);
+            b.line(format!("QueryWrapper<{}> wrapper = new QueryWrapper<{}>()", entity, entity), 0);
+            let mut select_items: Vec<String> = Vec::new();
             if distinct {
-                b.line("wrapper.select(\"DISTINCT\")", 1);
+                select_items.push(jl("DISTINCT"));
                 out.notes.push("DISTINCT 通过 select(\"DISTINCT\") 前缀近似，请运行前核对".into());
             }
-            if !cols.is_empty() {
-                let items: Vec<String> = cols.iter().map(|c| format!("\"{}\"", c)).collect();
-                b.line(format!(".select({})", items.join(", ")), 1);
+            select_items.extend(cols.iter().map(|c| jl(c)));
+            if !select_items.is_empty() {
+                b.line(format!(".select({})", select_items.join(", ")), 1);
             }
             emit_where(&mut b, &where_, &mut out);
             for g in group_by {
-                b.line(format!(".groupBy(\"{}\")", g), 1);
+                b.line(format!(".groupBy({})", jl(&g)), 1);
             }
             if let Some(h) = having {
-                b.line(format!(".having(\"{}\")", h), 1);
+                b.line(format!(".having({})", jl(&h)), 1);
                 out.notes.push("HAVING 以原样片段透传（apply/having 语义）".into());
             }
             for (col, asc) in order_by {
-                b.line(format!(".{}(\"{}\")", if asc { "orderByAsc" } else { "orderByDesc" }, col), 1);
+                let m = if asc { "orderByAsc" } else { "orderByDesc" };
+                b.line(format!(".{}({})", m, jl(&col)), 1);
             }
             if let Some(l) = limit {
                 if l.to_ascii_lowercase().starts_with("limit") {
-                    b.line(format!(".last(\"{}\")", l), 1);
+                    b.line(format!(".last({})", jl(&l)), 1);
                 } else {
-                    b.line(format!(".last(\"LIMIT {}\")", l), 1);
+                    b.line(format!(".last({})", jl(&format!("LIMIT {}", l))), 1);
                 }
             }
             b.finish();
@@ -312,13 +340,13 @@ impl SqlParser {
             }
             let where_ = if self.eat_kw("WHERE") { self.parse_conditions() } else { vec![] };
             let mut b = JavaBuilder::new();
-            b.line(format!("UpdateWrapper<{}> wrapper = new UpdateWrapper<>();", entity), 0);
+            b.line(format!("UpdateWrapper<{}> wrapper = new UpdateWrapper<{}>()", entity, entity), 0);
             let _ = table;
             for (c, v) in sets {
-                b.line(format!(".set(\"{}\", {})", c, v.java_literal()), 1);
+                b.line(format!(".set({}, {})", jl(&c), v.java_literal()), 1);
             }
             for r in raw_sets {
-                b.line(format!(".setSql(\"{}\")", r), 1);
+                b.line(format!(".setSql({})", jl(&r)), 1);
                 out.notes.push(format!("`{}` 中的表达式值以 setSql 透传", r));
             }
             emit_where(&mut b, &where_, &mut out);
@@ -331,7 +359,7 @@ impl SqlParser {
             let _table = self.scan_until_keyword(&["WHERE"]);
             let where_ = if self.eat_kw("WHERE") { self.parse_conditions() } else { vec![] };
             let mut b = JavaBuilder::new();
-            b.line(format!("QueryWrapper<{}> wrapper = new QueryWrapper<>();", entity), 0);
+            b.line(format!("QueryWrapper<{}> wrapper = new QueryWrapper<{}>()", entity, entity), 0);
             emit_where(&mut b, &where_, &mut out);
             b.finish();
             out.code = b.code;
@@ -669,26 +697,26 @@ fn emit_where(b: &mut JavaBuilder, conds: &[Cond], out: &mut GeneratedJava) {
                     "<=" => "le",
                     other => {
                         out.notes.push(format!("操作符 {} 以 apply 透传", other));
-                        b.line(format!(".apply(\"{} {} {}\")", col, other, val.java_literal()), 1);
+                        b.line(format!(".apply({})", jl(&format!("{} {} {}", col, other, val.java_literal()))), 1);
                         continue;
                     }
                 };
-                b.line(format!(".{}(\"{}\", {})", method, col, val.java_literal()), 1);
+                b.line(format!(".{}({}, {})", method, jl(col), val.java_literal()), 1);
                 if matches!(val, Value::Expr(_)) {
                     out.notes.push(format!("`{}` 的值为子查询/表达式，请人工核对", col));
                 }
             }
             Cond::IsNull { col, negated } => {
                 let m = if *negated { "isNotNull" } else { "isNull" };
-                b.line(format!(".{}(\"{}\")", m, col), 1);
+                b.line(format!(".{}({})", m, jl(col)), 1);
             }
             Cond::InList { col, negated, values } => {
                 let items: Vec<String> = values.iter().map(|v| v.java_literal()).collect();
                 let m = if *negated { "notIn" } else { "in" };
-                b.line(format!(".{}(\"{}\", {})", m, col, items.join(", ")), 1);
+                b.line(format!(".{}({}, {})", m, jl(col), items.join(", ")), 1);
             }
             Cond::Between { col, from, to } => {
-                b.line(format!(".between(\"{}\", {}, {})", col, from.java_literal(), to.java_literal()), 1);
+                b.line(format!(".between({}, {}, {})", jl(col), from.java_literal(), to.java_literal()), 1);
             }
             Cond::Like { col, negated, pattern } => {
                 // 'x%' → likeRight，'%x' → likeLeft，'%x%' → like
@@ -703,12 +731,12 @@ fn emit_where(b: &mut JavaBuilder, conds: &[Cond], out: &mut GeneratedJava) {
                     ("like", p.to_string())
                 };
                 let m = if *negated { format!("not{}", capitalize(m)) } else { m.to_string() };
-                b.line(format!(".{}(\"{}\", \"{}\")", m, col, v), 1);
+                b.line(format!(".{}({}, {})", m, jl(col), jl(&v)), 1);
             }
             Cond::Raw { text } => {
                 if !text.trim().is_empty() {
                     out.notes.push(format!("`{}` 结构暂不支持自动映射，以 apply 透传", text));
-                    b.line(format!(".apply(\"{}\")", text), 1);
+                    b.line(format!(".apply({})", jl(text)), 1);
                 }
             }
             Cond::Group { negated, connector, children } => {
@@ -750,25 +778,25 @@ fn cond_inline_text(c: &Cond, out: &mut GeneratedJava) -> String {
                 "<=" => "le",
                 other => {
                     out.notes.push(format!("操作符 {} 以 apply 透传", other));
-                    return format!(".apply(\"{} {} {}\")", col, other, val.java_literal());
+                    return format!(".apply({})", jl(&format!("{} {} {}", col, other, val.java_literal())));
                 }
             };
             if matches!(val, Value::Expr(_)) {
                 out.notes.push(format!("`{}` 的值为子查询/表达式，请人工核对", col));
             }
-            format!(".{}(\"{}\", {})", method, col, val.java_literal())
+            format!(".{}({}, {})", method, jl(col), val.java_literal())
         }
         Cond::IsNull { col, negated } => {
             let m = if *negated { "isNotNull" } else { "isNull" };
-            format!(".{}(\"{}\")", m, col)
+            format!(".{}({})", m, jl(col))
         }
         Cond::InList { col, negated, values } => {
             let items: Vec<String> = values.iter().map(|v| v.java_literal()).collect();
             let m = if *negated { "notIn" } else { "in" };
-            format!(".{}(\"{}\", {})", m, col, items.join(", "))
+            format!(".{}({}, {})", m, jl(col), items.join(", "))
         }
         Cond::Between { col, from, to } => {
-            format!(".between(\"{}\", {}, {})", col, from.java_literal(), to.java_literal())
+            format!(".between({}, {}, {})", jl(col), from.java_literal(), to.java_literal())
         }
         Cond::Like { col, negated, pattern } => {
             let p = pattern.trim_matches('\'');
@@ -782,7 +810,15 @@ fn cond_inline_text(c: &Cond, out: &mut GeneratedJava) -> String {
                 ("like", p.to_string())
             };
             let m = if *negated { format!("not{}", capitalize(m)) } else { m.to_string() };
-            format!(".{}(\"{}\", \"{}\")", m, col, v)
+            format!(".{}({}, {})", m, jl(col), jl(&v))
+        }
+        Cond::Raw { text } => {
+            if text.trim().is_empty() {
+                return String::new();
+            } else {
+                out.notes.push(format!("`{}` 结构暂不支持自动映射，以 apply 透传", text));
+                format!(".apply({})", jl(text))
+            }
         }
         Cond::Raw { text } => {
             if text.trim().is_empty() {
@@ -861,7 +897,8 @@ mod tests {
             Some("User"),
         );
         let c = g.code;
-        assert!(c.contains("QueryWrapper<User> wrapper = new QueryWrapper<>();"), "{}", c);
+        assert!(c.contains("QueryWrapper<User> wrapper = new QueryWrapper<User>()"), "{}", c);
+        assert!(!c.contains("();"), "{}", c);
         assert!(c.contains(".select(\"id\", \"name\", \"age\")"), "{}", c);
         assert!(c.contains(".eq(\"name\", \"Tom\")"), "{}", c);
         assert!(c.contains(".gt(\"age\", 18)"), "{}", c);
@@ -904,7 +941,8 @@ mod tests {
     fn update_with_sets() {
         let g = sql_to_java("UPDATE user SET name = 'Bob', status = 2, score = score + 1 WHERE id = 5", Some("User"));
         let c = g.code;
-        assert!(c.contains("UpdateWrapper<User>"), "{}", c);
+        assert!(c.contains("UpdateWrapper<User> wrapper = new UpdateWrapper<User>()"), "{}", c);
+        assert!(!c.contains("();"), "{}", c);
         assert!(c.contains(".set(\"name\", \"Bob\")"), "{}", c);
         assert!(c.contains(".set(\"status\", 2)"), "{}", c);
         assert!(c.contains(".setSql(\"score = score + 1\")"), "{}", c);
@@ -916,8 +954,66 @@ mod tests {
     fn delete_where() {
         let g = sql_to_java("DELETE FROM user WHERE del_flag = 1", None);
         let c = g.code;
-        assert!(c.contains("QueryWrapper<Entity>"), "{}", c);
+        assert!(c.contains("QueryWrapper<Entity> wrapper = new QueryWrapper<Entity>()"), "{}", c);
+        assert!(!c.contains("();"), "{}", c);
         assert!(c.contains(".eq(\"del_flag\", 1)"), "{}", c);
+    }
+
+    #[test]
+    fn select_chain_attached_to_constructor() {
+        let g = sql_to_java("SELECT * FROM users WHERE name = 'Alice'", Some("User"));
+        assert_eq!(
+            g.code,
+            "QueryWrapper<User> wrapper = new QueryWrapper<User>()\n    .select(\"*\")\n    .eq(\"name\", \"Alice\");"
+        );
+    }
+
+    #[test]
+    fn json_value_round_trip() {
+        let g = sql_to_java("SELECT * FROM users WHERE metadata = '{\"x\":\"y\"}'", Some("User"));
+        assert_eq!(
+            g.code,
+            "QueryWrapper<User> wrapper = new QueryWrapper<User>()\n    .select(\"*\")\n    .eq(\"metadata\", \"{\\\"x\\\":\\\"y\\\"}\");"
+        );
+    }
+
+    #[test]
+    fn quoted_and_backslash_values() {
+        let g = sql_to_java("SELECT * FROM t WHERE name = 'a\"b' AND path = 'C:\\temp\\a.txt'", None);
+        let c = g.code;
+        assert!(c.contains(".eq(\"name\", \"a\\\"b\")"), "{}", c);
+        assert!(c.contains(".eq(\"path\", \"C:\\\\temp\\\\a.txt\")"), "{}", c);
+        assert!(!c.contains("\"a\"b\""), "{}", c);
+        assert!(!c.contains("\"C:\\temp\\"), "{}", c);
+    }
+
+    #[test]
+    fn like_in_set_escaped() {
+        let g = sql_to_java("SELECT id FROM t WHERE name LIKE '%a\"b%' AND tag IN ('x\"y', 'p\\q')", None);
+        let c = g.code;
+        assert!(c.contains(".like(\"name\", \"a\\\"b\")"), "{}", c);
+        assert!(c.contains(".in(\"tag\", \"x\\\"y\", \"p\\\\q\")"), "{}", c);
+    }
+
+    #[test]
+    fn update_chain_attached_and_set_escaped() {
+        let g = sql_to_java(
+            "UPDATE user SET name = 'a\"b', score = score + 1 WHERE id = 5",
+            Some("User"),
+        );
+        assert_eq!(
+            g.code,
+            "UpdateWrapper<User> wrapper = new UpdateWrapper<User>()\n    .set(\"name\", \"a\\\"b\")\n    .setSql(\"score = score + 1\")\n    .eq(\"id\", 5);"
+        );
+    }
+
+    #[test]
+    fn delete_chain_attached() {
+        let g = sql_to_java("DELETE FROM user WHERE del_flag = 1", None);
+        assert_eq!(
+            g.code,
+            "QueryWrapper<Entity> wrapper = new QueryWrapper<Entity>()\n    .eq(\"del_flag\", 1);"
+        );
     }
 
     #[test]
