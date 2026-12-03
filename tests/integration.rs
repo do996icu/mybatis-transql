@@ -343,6 +343,54 @@ public interface UserMapper {
 }
 
 #[test]
+fn preview_annotation_command_with_chinese_comment() {
+    // 维护者复现（PR #447 评审）：注解上方中文注释曾使 preview-annotation
+    // 在多字节边界 panic；两命令入口同源，此处覆盖 preview 侧。
+    let mock = MockHost::install().with_capabilities(&["editor.read", "project.read", "storage"]);
+    mock.set_project_root(Some("/project"));
+    let java = "package demo;\npublic interface UserMapper {\n // 中文\n    @Select(\"SELECT id FROM users\")\n    java.util.List<User> find();\n}\n";
+    mock.open_editor("/project/UserMapper.java", "java", java, &[]);
+
+    let mut plugin = Main::default();
+    let ctx = mock.invocation();
+    let result = plugin.run_command("preview-annotation", &ctx, None).unwrap();
+    assert!(result.is_some(), "中文注释下仍应解析注解条数");
+
+    let show = mock
+        .view_messages()
+        .iter()
+        .rev()
+        .find(|(v, _)| v == "mybatis-transql")
+        .map(|(_, m)| m.clone())
+        .unwrap();
+    assert!(show.contains("find"), "方法名正常提取：{show}");
+    assert!(show.contains("SELECT id FROM users"), "渲染注解 SQL：{show}");
+}
+
+#[test]
+fn run_checks_command_with_chinese_comment_java() {
+    // 中文注释 Java 跑检查命令不 panic 且正常产出（run-checks 侧 Unicode 覆盖）。
+    let mock = MockHost::install().with_capabilities(&["editor.read", "project.read", "storage"]);
+    mock.set_project_root(Some("/project"));
+    let java = "package demo;\npublic interface UserMapper {\n // 中文注释\n    @Select(\"SELECT id FROM users WHERE name = '${name}'\")\n    java.util.List<User> find();\n}\n";
+    mock.open_editor("/project/UserMapper.java", "java", java, &[]);
+
+    let mut plugin = Main::default();
+    let ctx = mock.invocation();
+    plugin.run_command("run-checks", &ctx, None).unwrap();
+
+    let show = mock
+        .view_messages()
+        .iter()
+        .rev()
+        .find(|(v, _)| v == "mybatis-transql")
+        .map(|(_, m)| m.clone())
+        .unwrap();
+    assert!(show.contains("\"tab\":\"checks\""), "检查页签正常打开：{show}");
+    assert!(show.contains("injection"), "识别 ${{}} 注入点：{show}");
+}
+
+#[test]
 fn run_checks_reports_eq_null_and_dollar() {
     let mock = MockHost::install().with_capabilities(&["editor.read", "project.read", "storage"]);
     mock.set_project_root(Some("/project"));

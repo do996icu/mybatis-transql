@@ -1,10 +1,14 @@
 id = "felix.mybatis-transql"
 name = "MyBatis TransQL"
-version = "0.2.0"
+version = "0.2.1"
 description = "写代码时就看见最终 SQL：MyBatis-Plus Wrapper 链静态还原 SELECT / UPDATE / DELETE，动态条件可勾选、参数可回填；MyBatis XML 动态标签渲染、SQL 日志一键还原、SQL 反向生成 Wrapper Java 代码。全部本机解析，不联库、不启服务，按 OpenIDEA 插件模型实现。"
 authors = ["felix"]
 license = "Apache-2.0"
-change-notes = """0.2.0 — 双语 UI + 跨文件 include + 注解 SQL + 静态检查器
+change-notes = """0.2.1 — 注解与跨文件 include 语义修复
+· 注解 SQL：中文等多字节注释不再导致预览/检查中断（字符偏移与字节偏移统一换算）
+· 注解数组：多元素按 MyBatis 语义以空格连接，纯 SQL 数组不再粘连成 `idFROM` 之类
+· 跨文件 include：外部同名片段不再覆盖本地片段；外部片段内的嵌套裸 refid 按声明 namespace 解析
+0.2.0 — 双语 UI + 跨文件 include + 注解 SQL + 静态检查器
 · UI 双语：面板/通知/说明中英双语，跟随 IDE 语言，可设置强制指定（auto/中文/English），命令标题由 IDE 按语言翻译
 · 跨文件 include：refid 带命名空间前缀（Common.cols / com.xx.Common.cols）自动从项目定位外部 Mapper XML 并展开
 · 注解 SQL 预览：@Select/@Update/@Delete 注解（含 <script> 动态标签）在 Java 接口右键即可渲染预览

@@ -182,19 +182,52 @@ pub fn split_ns_refid(refid: &str, fragments: &HashMap<String, XmlElement>) -> O
     Some((ns.to_string(), id.to_string()))
 }
 
-/// 从外部 Mapper 文档注册 fragments（key 同时登记全限定与短前缀：`com.xx.C.cols` 与 `C.cols`）。
+/// 从外部 Mapper 文档注册 fragments（键只登记限定形态：`com.xx.C.cols` 与 `C.cols`）。
+/// 不登记裸 id，避免覆盖当前/先加载文档的同名片段；外部片段内部的嵌套裸
+/// include 按 MyBatis 语义属于声明 namespace（MapperBuilderAssistant#applyCurrentNamespace），
+/// 合并时统一重写为限定 refid，使其解析回声明文档自身的片段。
 pub fn merge_fragments_from_doc(fragments: &mut HashMap<String, XmlElement>, doc: &XmlElement) {
     let namespace = namespace_of(doc);
     for el in all_descendants(doc, "sql") {
-        if let Some(id) = el.attr("id") {
-            fragments.insert(id.to_string(), el.clone());
-            if !namespace.is_empty() {
-                fragments.insert(format!("{}.{}", namespace, id), el.clone());
-                // namespace 尾段短名（refid 用短前缀引用场景）
-                if let Some(tail) = namespace.rsplit('.').next() {
-                    fragments.insert(format!("{}.{}", tail, id), el.clone());
-                }
+        let Some(id) = el.attr("id") else { continue };
+        if id.is_empty() {
+            continue;
+        }
+        let mut frag = el.clone();
+        if !namespace.is_empty() {
+            rewrite_bare_includes(&mut frag, &namespace);
+            // 不覆盖已注册键：当前文档与先加载文档优先
+            fragments.entry(format!("{}.{}", namespace, id)).or_insert(frag.clone());
+            // namespace 尾段短名（refid 用短前缀引用场景）
+            if let Some(tail) = namespace.rsplit('.').next() {
+                fragments.entry(format!("{}.{}", tail, id)).or_insert(frag);
             }
+        } else {
+            // 无 namespace 的外部文档无法限定，保持裸 id 但同样不覆盖已有键
+            fragments.entry(id.to_string()).or_insert(frag);
+        }
+    }
+}
+
+/// 将片段树内 `<include refid="x">` 的裸 refid 重写为 `{declaring_ns}.x`。
+/// 仅改写非空、不含 `.`（已限定）与不含 `${`（动态 refid）的引用。
+fn rewrite_bare_includes(e: &mut XmlElement, declaring_ns: &str) {
+    for c in e.children.iter_mut() {
+        match c {
+            XmlNode::Element(el) => {
+                if el.name == "include" {
+                    for (k, v) in el.attrs.iter_mut() {
+                        if k == "refid" {
+                            let r = v.trim();
+                            if !r.is_empty() && !r.contains('.') && !r.contains("${") {
+                                *v = format!("{}.{}", declaring_ns, r);
+                            }
+                        }
+                    }
+                }
+                rewrite_bare_includes(el, declaring_ns);
+            }
+            XmlNode::Text(_) => {}
         }
     }
 }
@@ -711,5 +744,66 @@ mod tests {
         assert_eq!(ognl_refs("name != null && name != ''"), vec!["name"]);
         assert_eq!(ognl_refs("ids != null and ids.size() > 0"), vec!["ids"]);
         assert_eq!(ognl_refs("type == 'A' || status == 1"), vec!["type", "status"]);
+    }
+
+    #[test]
+    fn external_merge_keeps_local_bare_id() {
+        // 维护者复现（PR #447 评审）：外部文档同 id 片段不得覆盖本地裸 id。
+        // MyBatis 语义：非限定 refid 属于声明 namespace（MapperBuilderAssistant）。
+        let local = parse_document(
+            r#"<mapper namespace="demo.UserMapper">
+                <sql id="columns">local_id</sql>
+                <select id="find">SELECT <include refid="columns"/>, <include refid="demo.Common.extra"/> FROM users</select>
+            </mapper>"#,
+        )
+        .unwrap();
+        let ext = parse_document(
+            r#"<mapper namespace="demo.Common">
+                <sql id="columns">external_id</sql>
+                <sql id="extra">external_extra</sql>
+            </mapper>"#,
+        )
+        .unwrap();
+        let mut fragments = build_fragments(&local);
+        merge_fragments_from_doc(&mut fragments, &ext);
+        // 外部片段只登记限定键：裸 `columns` 仍指向本地，`extra` 不再以裸 id 挤占共享键
+        assert!(fragments["columns"].text_content().contains("local_id"));
+        assert!(fragments.contains_key("demo.Common.extra"));
+        assert!(!fragments.contains_key("extra"));
+        let mapper = Mapper { fragments };
+        let el = all_descendants(&local, "select").pop().unwrap();
+        let r = render_stmt(el, &mapper, &RenderCtx::default());
+        assert!(r.sql.contains("local_id"), "sql: {}", r.sql);
+        assert!(r.sql.contains("external_extra"), "sql: {}", r.sql);
+        assert!(!r.sql.contains("external_id"), "sql: {}", r.sql);
+        assert!(r.warns.is_empty(), "warns: {:?}", r.warns);
+    }
+
+    #[test]
+    fn external_nested_bare_include_resolves_in_declaring_ns() {
+        // 外部片段内部的嵌套裸 include 在声明 namespace 内解析，
+        // 不得借用当前文档同名片段（Common.extra 内的裸 columns → Common.columns）。
+        let local = parse_document(
+            r#"<mapper namespace="demo.UserMapper">
+                <sql id="columns">local_id</sql>
+                <select id="find">SELECT <include refid="demo.Common.extra"/> FROM users</select>
+            </mapper>"#,
+        )
+        .unwrap();
+        let ext = parse_document(
+            r#"<mapper namespace="demo.Common">
+                <sql id="columns">external_id</sql>
+                <sql id="extra">external_extra, <include refid="columns"/></sql>
+            </mapper>"#,
+        )
+        .unwrap();
+        let mut fragments = build_fragments(&local);
+        merge_fragments_from_doc(&mut fragments, &ext);
+        let mapper = Mapper { fragments };
+        let el = all_descendants(&local, "select").pop().unwrap();
+        let r = render_stmt(el, &mapper, &RenderCtx::default());
+        assert!(r.sql.contains("external_extra"), "sql: {}", r.sql);
+        assert!(r.sql.contains("external_id"), "sql: {}", r.sql);
+        assert!(!r.sql.contains("local_id"), "sql: {}", r.sql);
     }
 }

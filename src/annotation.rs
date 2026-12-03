@@ -30,6 +30,15 @@ pub struct AnnoStmt {
 pub fn extract_anno_statements(src: &str) -> Vec<AnnoStmt> {
     let mut out = Vec::new();
     let chars: Vec<char> = src.chars().collect();
+    // char 索引 → 字节偏移映射：method_after 需要按字节切片 &str，
+    // 非注解内容含多字节字符（如中文注释）时两种偏移不一致，必须换算。
+    let mut byte_at: Vec<usize> = Vec::with_capacity(chars.len() + 1);
+    byte_at.push(0);
+    let mut acc = 0usize;
+    for c in &chars {
+        acc += c.len_utf8();
+        byte_at.push(acc);
+    }
     let mut i = 0usize;
     let n = chars.len();
     while i < n {
@@ -118,9 +127,11 @@ pub fn extract_anno_statements(src: &str) -> Vec<AnnoStmt> {
             break;
         }
         if closed && !parts.is_empty() {
-            let body = parts.join("");
+            // 对齐 MyBatis：注解数组元素以空格连接
+            // （MapperAnnotationBuilder#buildSqlFragmentFromStrings：逐元素 append 后补空格再 trim）
+            let body = parts.join(" ");
             // 方法名：注解所在行之后的第一个方法签名行（文本级近似）
-            let method = method_after(src, i);
+            let method = method_after(src, byte_at[i]);
             let dynamic = body.contains('<');
             out.push(AnnoStmt { method, kind, body, dynamic, line: anno_line });
         }
@@ -291,5 +302,51 @@ int deleteUser(Long id);
         let mut found = Vec::new();
         el.find_all("foreach", &mut found);
         assert_eq!(found.len(), 1);
+    }
+
+    #[test]
+    fn chinese_comment_before_annotation_no_panic() {
+        // 维护者复现（PR #447 评审）：注解上方中文注释 + 纯串注解 + 方法签名。
+        // 曾因 char 索引被当字节偏移切片 &str 而 panic
+        // （`byte index .. is not a char boundary`），Preview / Check 两个入口同源。
+        let src = concat!(
+            "package demo;\n",
+            "public interface UserMapper {\n",
+            " // 中文\n",
+            "    @Select(\"SELECT id FROM users\")\n",
+            "    java.util.List<User> find();\n",
+            "}\n",
+        );
+        let annos = extract_anno_statements(src);
+        assert_eq!(annos.len(), 1);
+        assert_eq!(annos[0].kind, "SELECT");
+        assert_eq!(annos[0].method, "find");
+        assert!(annos[0].body.contains("SELECT id FROM users"));
+    }
+
+    #[test]
+    fn unicode_in_annotation_sql_preserved() {
+        // SQL 字符串本身含中文（多字节）时提取保真，方法名仍正确
+        let src = "@Select(\"SELECT 名 FROM 用户表 WHERE id = #{id}\")\nUser byId(Long id);";
+        let annos = extract_anno_statements(src);
+        assert_eq!(annos.len(), 1);
+        assert_eq!(annos[0].method, "byId");
+        assert!(annos[0].body.contains("SELECT 名 FROM 用户表"));
+        assert!(annos[0].body.contains("#{id}"));
+    }
+
+    #[test]
+    fn array_elements_joined_with_space() {
+        // 对齐 MyBatis：数组元素以空格连接，不得拼成 `SELECT idFROM users`
+        let src = "@Select({\"SELECT id\", \"FROM users\"})\nList<User> find();";
+        let annos = extract_anno_statements(src);
+        assert_eq!(annos.len(), 1);
+        assert_eq!(annos[0].body, "SELECT id FROM users");
+        assert_eq!(annos[0].method, "find");
+        // 纯 SQL 数组形态渲染链路（anno_to_element → render_nodes）
+        let el = anno_to_element(&annos[0]).unwrap();
+        let mapper = crate::xml::Mapper { fragments: std::collections::HashMap::new() };
+        let r = crate::xml::render_nodes(&el.children, &mapper, &crate::xml::RenderCtx::default());
+        assert!(r.sql.contains("SELECT id FROM users"), "sql: {}", r.sql);
     }
 }
