@@ -10,6 +10,8 @@ use openidea_plugin::host::Project;
 pub fn parse_entity(src: &str, class_name: &str, settings: &names::TableNaming, decor: &names::TableDecor) -> TableInfo {
     let mut table_name: Option<String> = None;
     let mut columns: Vec<String> = Vec::new();
+    let mut column_types: HashMap<String, String> = HashMap::new();
+    let mut primary_key: Option<String> = None;
 
     // 换行扫描；注释行跳过
     let lines: Vec<&str> = src.lines().collect();
@@ -38,15 +40,29 @@ pub fn parse_entity(src: &str, class_name: &str, settings: &names::TableNaming, 
             continue;
         }
         if t.starts_with("@TableId") {
-            // 下一行的主键字段按普通解析（不带显式列名时）
+            // 标记下一字段为主键（@TableId("col") 带显式列名时优先用列名）
+            pending_field_annot = format!("PK:{}", extract_quoted(t).unwrap_or_default());
             continue;
         }
         // 字段：private String userName; / private Long id
-        if let Some(field) = parse_field_line(t) {
-            match pending_field_annot.as_str() {
-                "SKIP" => {}
-                col if !col.is_empty() => columns.push(col.to_string()),
-                _ => columns.push(names::property_to_column(&field)),
+        if let Some((field, ty)) = parse_field_line(t) {
+            let mut pk = false;
+            let column = if let Some(explicit) = pending_field_annot.strip_prefix("PK:") {
+                pk = true;
+                if explicit.is_empty() { names::property_to_column(&field) } else { explicit.to_string() }
+            } else {
+                match pending_field_annot.as_str() {
+                    "SKIP" => String::new(),
+                    col if !col.is_empty() => col.to_string(),
+                    _ => names::property_to_column(&field),
+                }
+            };
+            if !column.is_empty() {
+                columns.push(column.clone());
+                column_types.insert(column.clone(), ty);
+                if pk {
+                    primary_key = Some(column);
+                }
             }
             pending_field_annot.clear();
             continue;
@@ -64,7 +80,12 @@ pub fn parse_entity(src: &str, class_name: &str, settings: &names::TableNaming, 
     }
 
     let table_name = table_name.unwrap_or_else(|| names::infer_table_name(class_name, *settings, decor));
-    TableInfo { entity_class_name: class_name.to_string(), table_name, columns }
+    // 主键回退：无 @TableId 时按 MyBatis-Plus 默认属性名 id（全局配置 idType 默认）。
+    // 基类声明（HszBasePO 等）不可见时，若列集中存在 id 也按主键处理（保守：字段名精确 id）。
+    if primary_key.is_none() && columns.iter().any(|c| c == "id") {
+        primary_key = Some("id".to_string());
+    }
+    TableInfo { entity_class_name: class_name.to_string(), table_name, columns, column_types, primary_key }
 }
 
 /// 取注解内首个引号字符串。
@@ -75,8 +96,8 @@ fn extract_quoted(s: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
-/// `private String userName;` → `userName`。
-fn parse_field_line(line: &str) -> Option<String> {
+/// `private String userName;` → ("userName", "String")。
+fn parse_field_line(line: &str) -> Option<(String, String)> {
     let mut segs = line.split_whitespace();
     let vis = segs.next()?;
     if vis != "private" {
@@ -88,11 +109,17 @@ fn parse_field_line(line: &str) -> Option<String> {
     if ty.chars().next().is_some_and(|c| c == '<') {
         return None;
     }
-    if ty == "static" || ty == "final" || ty == "transient" || ty == "volatile" {
-        ty = rest.next()?;
-        if ty == "final" {
-            ty = rest.next()?;
+    // 对齐 MyBatis-Plus（ReflectionKit.getFieldList）：static / transient 字段不参与列映射
+    // （serialVersionUID 不再被映射成 serial_version_uid）；final / volatile 剥除后正常解析。
+    let mut excluded = false;
+    while matches!(ty, "static" | "final" | "transient" | "volatile") {
+        if matches!(ty, "static" | "transient") {
+            excluded = true;
         }
+        ty = rest.next()?;
+    }
+    if excluded {
+        return None;
     }
     if !ty.chars().all(|c| c.is_alphanumeric() || c == '<' || c == '>' || c == '_' || c == '$' || c == '.') {
         return None;
@@ -105,7 +132,9 @@ fn parse_field_line(line: &str) -> Option<String> {
     if field.chars().any(|c| c == '(' || c == ')' || c == '=') {
         return None;
     }
-    Some(field.to_string())
+    // 类型简单名（剥包名；泛型容错截尾）
+    let ty_simple = ty.rsplit('.').next().unwrap_or(ty).to_string();
+    Some((field.to_string(), ty_simple))
 }
 
 /// 为一组类名构建实体索引：每类 find_files 精准定位源码（≤ 上限）。
@@ -131,7 +160,7 @@ pub fn build_entity_index(
                 let info = parse_entity(&text, name, settings, decor);
                 // 类名声明核对（同名内部类/无关文件误命中时保持空列，错误概率低且无害）
                 if !text.contains(&format!("class {}", name)) {
-                    map.insert(name.clone(), TableInfo { entity_class_name: name.clone(), table_name: names::infer_table_name(name, *settings, decor), columns: vec![] });
+                    map.insert(name.clone(), TableInfo { entity_class_name: name.clone(), table_name: names::infer_table_name(name, *settings, decor), columns: vec![], column_types: HashMap::new(), primary_key: None });
                     continue;
                 }
                 map.insert(name.clone(), info);
@@ -145,6 +174,8 @@ pub fn build_entity_index(
                     entity_class_name: name.clone(),
                     table_name: names::infer_table_name(name, *settings, decor),
                     columns: vec![],
+                    column_types: HashMap::new(),
+                    primary_key: None,
                 },
             );
         }
@@ -180,11 +211,16 @@ pub fn parse_class_field_types(src: &str) -> HashMap<String, String> {
         let mut segs = t.split_whitespace();
         let _vis = segs.next();
         let mut ty = segs.next().unwrap_or("").to_string();
-        if matches!(ty.as_str(), "static" | "final" | "transient" | "volatile") {
-            ty = segs.next().unwrap_or_default().to_string();
-            if ty == "final" {
-                ty = segs.next().unwrap_or_default().to_string();
+        // 同 parse_field_line：static / transient 字段不进类型索引（serialVersionUID 等）
+        let mut excluded = false;
+        while matches!(ty.as_str(), "static" | "final" | "transient" | "volatile") {
+            if matches!(ty.as_str(), "static" | "transient") {
+                excluded = true;
             }
+            ty = segs.next().unwrap_or_default().to_string();
+        }
+        if excluded {
+            continue;
         }
         if ty.is_empty() || !ty.chars().all(|c| c.is_alphanumeric() || c == '<' || c == '>' || c == '_' || c == '$' || c == '.') {
             continue;
@@ -246,6 +282,26 @@ public class User {
         let info = parse_entity(src, "User", &names::TableNaming::Snake, &names::TableDecor::default());
         assert_eq!(info.table_name, "sys_user");
         assert_eq!(info.columns, vec!["id", "user_name", "dept"]);
+        assert_eq!(info.column_types.get("user_name").map(String::as_str), Some("String"));
+        assert_eq!(info.column_types.get("dept").map(String::as_str), Some("Long"));
+        // @TableId 标注的主键列
+        assert_eq!(info.primary_key.as_deref(), Some("id"));
+    }
+
+    #[test]
+    fn parse_entity_table_id_explicit_column_and_fallback() {
+        // @TableId("log_no") 显式列名
+        let src = "@TableName(\"t\")\npublic class A {\n    @TableId(\"log_no\")\n    private String code;\n}\n";
+        let info = parse_entity(src, "A", &names::TableNaming::Snake, &names::TableDecor::default());
+        assert_eq!(info.primary_key.as_deref(), Some("log_no"));
+        // 无 @TableId 但存在精确 id 字段 → 主键回退（MyBatis-Plus 默认属性名）
+        let src2 = "public class B {\n    private Long id;\n    private String name;\n}\n";
+        let info2 = parse_entity(src2, "B", &names::TableNaming::Snake, &names::TableDecor::default());
+        assert_eq!(info2.primary_key.as_deref(), Some("id"));
+        // 基类主键不可见且无 id 字段 → 主键未知（不误报）
+        let src3 = "public class C extends BasePO {\n    private String execPlanId;\n    private String name;\n}\n";
+        let info3 = parse_entity(src3, "C", &names::TableNaming::Snake, &names::TableDecor::default());
+        assert!(info3.primary_key.is_none(), "主键在基类且无 id 字段 → None：{:?}", info3.primary_key);
     }
 
     #[test]
@@ -254,5 +310,27 @@ public class User {
         let info = parse_entity(src, "BikeDeviceInfoEntity", &names::TableNaming::Snake, &names::TableDecor::default());
         assert_eq!(info.table_name, "bike_device_info_entity");
         assert_eq!(info.columns, vec!["bike_code"]);
+    }
+
+    #[test]
+    fn parse_entity_skips_static_and_transient_fields() {
+        // 对齐 MyBatis-Plus（ReflectionKit.getFieldList）：static（含 serialVersionUID）
+        // 与 transient 字段不映射；final / volatile 正常映射
+        let src = concat!(
+            "public class User {\n",
+            "    private static final long serialVersionUID = 1L;\n",
+            "    private String userName;\n",
+            "    private transient String cache;\n",
+            "    private final String locked;\n",
+            "}",
+        );
+        let info = parse_entity(src, "User", &names::TableNaming::Snake, &names::TableDecor::default());
+        assert_eq!(info.columns, vec!["user_name", "locked"]);
+        assert!(!info.columns.contains(&"serial_version_uid".to_string()), "{:?}", info.columns);
+        // 类型索引同步过滤（检查规则 4 的类型锚点）
+        let types = parse_class_field_types(src);
+        assert_eq!(types.get("userName").map(String::as_str), Some("String"));
+        assert!(types.get("serialVersionUID").is_none(), "{:?}", types);
+        assert!(types.get("cache").is_none(), "{:?}", types);
     }
 }

@@ -1,10 +1,28 @@
 id = "felix.mybatis-transql"
 name = "MyBatis TransQL"
-version = "0.2.1"
-description = "写代码时就看见最终 SQL：MyBatis-Plus Wrapper 链静态还原 SELECT / UPDATE / DELETE，动态条件可勾选、参数可回填；MyBatis XML 动态标签渲染、SQL 日志一键还原、SQL 反向生成 Wrapper Java 代码。全部本机解析，不联库、不启服务，按 OpenIDEA 插件模型实现。"
+version = "0.3.3"
+description = "写代码时就看见最终 SQL：MyBatis-Plus Wrapper 链静态还原 SELECT / UPDATE / DELETE，动态条件可勾选、参数可回填；MyBatis XML 动态标签渲染、SQL 日志一键还原、SQL 反向生成 Wrapper Java 代码；面向生产的方言化索引建议与优化提示。全部本机解析，不联库、不启服务，按 OpenIDEA 插件模型实现。"
 authors = ["felix"]
 license = "Apache-2.0"
-change-notes = """0.2.1 — 注解与跨文件 include 语义修复
+change-notes = """0.3.3 — 消费方识别与 Stream 后缀误判修复
+· 修复：mapper 消费方调用后接 Java Stream 后缀链（selectObjs(...).stream().flatMap(...).distinct().toList()）时，消费方识别被链尾的 stream API 方法绕过，且 Stream 的 distinct() 与 Wrapper 方法撞名，生成以 mapper 变量为根的垃圾预览（SELECT DISTINCT * FROM ?）；现在消费方按链上任意位置定位，Wrapper 分组正确挂上消费方判型
+· 修复：纯 Java Stream 链（list.stream().distinct().toList()）不再因 distinct 撞名被误认成 Wrapper 链
+· 新增：BaseMapper.exists(Wrapper) 存在性消费方识别（与 Wrapper 条件方法 exists("sql") 按实参形态区分）；selectVoList / selectVoOne / selectVoPage（BaseMapperPlus 平台扩展）纳入消费方名单，判型文案显示真实方法名
+0.3.2 — 守卫内 GROUP BY 渲染修复
+· 修复：if 守卫内的 groupBy(...) 此前因“无开关槽位”被整体丢弃并留警告（整条链写在 if 块内时渲染 SQL 丢失 GROUP BY）；现在 GROUP BY 与其它子句同为守卫开关模式——默认随 if 渲染、勾选开关可模拟 if 假（剔除 GROUP BY 段）
+· 模型：group_by 项新增 toggle 槽位（与 ORDER BY 同款），面板开关列表自动展示
+0.3.1 — 安装稳定性与图标合规
+· 版本号推进（0.3.0 → 0.3.1）：同版本号反复覆盖安装会使 IDE 插件目录形成双副本（active/previous 并存），替换窗口内行号槽图标可能一次性丢失且不再自动重查；迭代期版本号递增可干净升级
+· 图标 SVG 合规清理：移除 DTD 声明与 iconfont 私有属性（t/p-id），满足 IDE 图标安全白名单；MyBatis 鸟标统一替换主图标 / 深色图标 / 行号槽标记 / 面板 logo 六处
+· 面板自动感测（0.3.0 引入，随本版发布）：面板打开或从后台切回时自动解析当前焦点的 Mapper XML，XML 页签免手动命令；同文件同内容跳过、内容变化自动刷新、Java 文件不自动跑重量级 Wrapper 解析
+0.3.0 — 索引建议（面向生产）
+· 新增索引建议区（Wrapper / XML 预览下方）：基于当前渲染 SQL 给出组合索引 DDL、覆盖索引、隐式类型转换、左/双侧通配 LIKE、OR 条件、深分页、范围列与 ORDER BY 冲突等建议与提示
+· 六方言按设置指定：MySQL / TiDB / PostgreSQL / Oracle / 达梦 / OceanBase，DDL 语法与注意事项（索引长度限制、函数索引支持、IndexMerge、全文检索方案）逐方言生成，规则均对照官方文档
+· 实体字段类型回读（列名 → Java 类型）支撑隐式转换证据：字符串列比裸数字时提示索引失效（MySQL/TiDB）与类型错误（PG）
+0.2.2 — Wrapper 现场场景修复
+· 实体列映射对齐 MyBatis-Plus：static / transient 字段不再映射为列（serialVersionUID 不再渲染成 serial_version_uid）
+· in / between 布尔重载：CollUtil.isNotEmpty(...) 等判空调用作首参时识别为条件开关，默认渲染 IN 占位并可勾选（此前整条丢弃仅留警告）
+0.2.1 — 注解与跨文件 include 语义修复
 · 注解 SQL：中文等多字节注释不再导致预览/检查中断（字符偏移与字节偏移统一换算）
 · 注解数组：多元素按 MyBatis 语义以空格连接，纯 SQL 数组不再粘连成 `idFROM` 之类
 · 跨文件 include：外部同名片段不再覆盖本地片段；外部片段内的嵌套裸 refid 按声明 namespace 解析
@@ -28,6 +46,17 @@ icon-dark = "icons/icon_dark.svg"
 engines.openidea = "^1.4"
 wasm = "dist/plugin.wasm"
 activation = ["on-view:mybatis-transql", "on-command:*"]
+
+# 编辑器行号槽图标：XML 语句行 ↔ Mapper.java 接口方法互相跳转（点击直达）
+[[contributes.providers]]
+kinds = ["line-markers", "definition"]
+languages = ["java", "xml"]
+
+# 自定义槽图标（MyBatis 鸟标）：icon 字段引用此路径即替换内置 implementing/implemented
+[[contributes.markerIcons]]
+id = "mybatis"
+icon = "icons/marker-mybatis.svg"
+iconDark = "icons/marker-mybatis-dark.svg"
 
 # 能力即权限：editor.read 读选区与当前文件，project.read 读 Mapper XML 与实体源码，
 # storage 存最近输入；editor.write（可选）把生成的 Java 写回编辑器，clipboard（可选）复制结果。

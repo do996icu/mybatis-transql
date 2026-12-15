@@ -40,6 +40,7 @@
 
   header { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--bg); }
   .tabs { display: flex; gap: 2px; }
+  .logo { width: 18px; height: 18px; border-radius: 4px; flex: none; display: block; }
   .tab { border: none; background: transparent; padding: 4px 10px; border-radius: 6px; color: var(--fg-dim); }
   .tab:hover { background: var(--hover); color: var(--fg); }
   .tab.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
@@ -55,6 +56,11 @@
   .badge { font-size: 10.5px; padding: 1px 7px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
   .badge.warn { background: var(--warn-bg); color: var(--warn); }
   .badge.gray { background: var(--hover); color: var(--fg-dim); font-weight: 500; }
+  .badge.ok { background: rgba(63,185,80,.14); color: var(--ok); }
+  .idx-item { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; margin-bottom: 6px; }
+  .idx-item .hd { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .idx-item .detail { color: var(--fg-dim); font-size: 11px; margin: 3px 0 0 0; }
+  .idx-item pre.sql { margin: 4px 0 0 0; }
   .meta { color: var(--fg-dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
   .card > .bd { padding: 8px 10px; }
 
@@ -85,8 +91,10 @@
   .notes li { color: var(--fg-dim); }
 
   .list-nav { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 10px; }
-  .item { border: 1px solid var(--line); background: var(--bg-soft); border-radius: 6px; padding: 3px 9px; font-size: 11.5px; color: var(--fg-dim); }
+  .item { border: 1px solid var(--line); background: var(--bg-soft); border-radius: 6px; padding: 3px 9px; font-size: 11.5px; color: var(--fg-dim); display: inline-flex; align-items: center; gap: 5px; }
   .item.active { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+  .item .jump-java { border: none; background: transparent; padding: 0 2px; font-size: 12px; line-height: 1; opacity: .55; }
+  .item .jump-java:hover { opacity: 1; }
   .pair { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
   .pair label { font-size: 11.5px; color: var(--fg-dim); }
   .pair .in { width: 170px; }
@@ -97,7 +105,8 @@
 </head>
 <body>
 <header>
-  <nav class="tabs" id="tabs">
+    <img class="logo" src="icon-mybatis.svg" alt="MyBatis" title="MyBatis TransQL">
+    <nav class="tabs" id="tabs">
     <button class="tab active" data-tab="wrapper">Wrapper</button>
     <button class="tab" data-tab="xml">XML</button>
     <button class="tab" data-tab="log" data-i18n="tab_log">Log</button>
@@ -142,6 +151,10 @@ var I18N = {
     java_title: 'SQL → MyBatis-Plus Wrapper', java_ph: '粘贴 SELECT / UPDATE / DELETE 语句（也支持编辑器选区 + Alt+Shift+J）',
     entity: '实体类', generate: '生成', java_code: 'Wrapper Java 代码', cannot_gen: '无法生成：',
     chk_desc: '对当前文件运行规则检查：${} 注入 / eq(null) / 裸 UPDATE·DELETE / 数字型 != \'\'',
+    idx_title: '索引建议', idx_empty: '当前语句暂无索引建议（无 WHERE 或无法可靠解析）',
+    idx_lv_recommended: '推荐', idx_lv_consider: '权衡', idx_lv_notice: '提示',
+    idx_dialect_tt: '方言来自插件设置，点击前往修改',
+    jump_java_tt: '跳转到 Mapper 接口方法（Java）',
     chk_run: '运行检查', chk_clean: '未发现问题', chk_counts: '{0} 项高风险 · {1} 项低风险',
     chk_fix: '修复建议：', chk_no_src: '请先在编辑器中对 Java / Mapper XML 文件运行「运行 SQL 静态检查」命令',
     sev_danger: '高风险', sev_warn: '低风险'
@@ -170,6 +183,10 @@ var I18N = {
     java_title: 'SQL → MyBatis-Plus Wrapper', java_ph: 'Paste a SELECT / UPDATE / DELETE statement (editor selection + Alt+Shift+J also works)',
     entity: 'Entity', generate: 'Generate', java_code: 'Wrapper Java code', cannot_gen: 'Cannot generate: ',
     chk_desc: 'Run rule checks on the current file: ${} injection / eq(null) / bare UPDATE·DELETE / numeric != \'\'',
+    idx_title: 'Index advice', idx_empty: 'No index advice for this statement (no WHERE, or not reliably parsable)',
+    idx_lv_recommended: 'Recommended', idx_lv_consider: 'Consider', idx_lv_notice: 'Notice',
+    idx_dialect_tt: 'Dialect comes from the plugin settings — click to change',
+    jump_java_tt: 'Jump to the Mapper interface method (Java)',
     chk_run: 'Run checks', chk_clean: 'No issues found', chk_counts: '{0} high risk · {1} low risk',
     chk_fix: 'Fix: ', chk_no_src: 'Run "Run SQL checks" on a Java / Mapper XML file in the editor first',
     sev_danger: 'high risk', sev_warn: 'low risk'
@@ -299,6 +316,9 @@ function renderWrapper() {
   card.appendChild(bd);
   main.appendChild(card);
 
+  // 索引建议（当前渲染 SQL 的方言化建议 + DDL）
+  main.appendChild(indexCard(it.index));
+
   // 动态条件（tick 之后由 wrapper-render 更新 flag 状态）
   var toggles = it.toggles || [];
   if (toggles.length) {
@@ -348,6 +368,46 @@ function renderWrapper() {
   }
 }
 
+// ------------------------------------------------------------------
+// 索引建议卡片（Wrapper / XML 共用：payload = it.index / cur.index）
+// ------------------------------------------------------------------
+function indexCard(payload) {
+  var card = el('div', { class: 'card' });
+  var hd = el('div', { class: 'hd' });
+  hd.appendChild(el('span', { class: 'title', text: t('idx_title') }));
+  hd.appendChild(el('span', { class: 'grow' }));
+  if (payload && payload.dialect) {
+    var d = badge(payload.dialect, 'gray');
+    d.title = t('idx_dialect_tt');
+    d.style.cursor = 'pointer';
+    d.onclick = function () { send({ op: 'open-settings' }); };
+    hd.appendChild(d);
+  }
+  card.appendChild(hd);
+  var bd = el('div', { class: 'bd' });
+  var list = (payload && payload.advices) || [];
+  if (!list.length) {
+    bd.appendChild(el('div', { class: 'meta', text: t('idx_empty') }));
+  } else {
+    list.forEach(function (a) {
+      var item = el('div', { class: 'idx-item' });
+      var level = a.level === 'recommended' ? 'ok' : (a.level === 'consider' ? 'warn' : 'gray');
+      var levelText = t('idx_lv_' + (a.level || 'notice'));
+      var h = el('div', { class: 'hd' });
+      h.appendChild(badge(levelText, level));
+      h.appendChild(el('span', { class: 'title', text: a.title || '' }));
+      h.appendChild(el('span', { class: 'grow' }));
+      if (a.ddl) h.appendChild(copyBtn(a.ddl));
+      item.appendChild(h);
+      if (a.detail) item.appendChild(el('div', { class: 'detail', text: a.detail }));
+      if (a.ddl) item.appendChild(el('pre', { class: 'sql', text: a.ddl }));
+      bd.appendChild(item);
+    });
+  }
+  card.appendChild(bd);
+  return card;
+}
+
 function currentEnabled() {
   // 与 toggles 顺序对齐：收集勾选了哪个
   var it = state.wrappers[state.selected] || {};
@@ -383,18 +443,45 @@ function renderXml() {
   }
   var x = state.xml;
   var cur = x.current;
+  // 语句平铺切换（与 Wrapper 页签一致）：显示尾段方法名，hover 全名；
+  // 有 Mapper.java 定位信息的语句附带「跳转 Java 接口」图标
+  var stmts = x.stmts || [];
+  var mapperPos = {};
+  (x.mapperPos || []).forEach(function (m) { mapperPos[m.id] = m; });
+  (state.xmlMapperPos || []).forEach(function (m) { mapperPos[m.id] = m; });
+  if (stmts.length > 1) {
+    var nav = el('div', { class: 'list-nav' });
+    stmts.forEach(function (s) {
+      var short = (s.id || '').split('.').pop() || s.id;
+      var btn = el('button', {
+        class: 'item' + (s.id === x.selectedId ? ' active' : ''),
+        title: s.id + ' (' + s.kind + ') — ' + t('switch_tt'),
+        onclick: function () { send({ op: 'xml-render', stmtId: s.id, enabled: xmlEnabled() }); }
+      });
+      btn.appendChild(el('span', { text: short + ' (' + s.kind + ')' }));
+      var mp = mapperPos[s.id];
+      if (mp && mp.path) {
+        var jb = el('button', {
+          class: 'btn ghost jump-java',
+          text: '☕',
+          title: t('jump_java_tt'),
+          onclick: function (e) {
+            e.stopPropagation();
+            send({ op: 'goto', line: mp.line, col: 0, len: 0, path: mp.path });
+          }
+        });
+        jb.addEventListener('click', function (e) { e.stopPropagation(); });
+        btn.appendChild(jb);
+      }
+      nav.appendChild(btn);
+    });
+    main.appendChild(nav);
+  }
   var card = el('div', { class: 'card' });
-  // 语句选择
+  // 语句标题（完整 id + 定位）
   var hd = el('div', { class: 'hd' });
-  var selStmts = el('select', { class: 'in', style: 'width:240px' });
-  (x.stmts || []).forEach(function (s) {
-    var o = el('option', { value: s.id, text: s.id + ' (' + s.kind + ')' });
-    if (s.id === x.selectedId) o.selected = true;
-    selStmts.appendChild(o);
-  });
-  selStmts.addEventListener('change', function () { send({ op: 'xml-render', stmtId: selStmts.value, enabled: xmlEnabled() }); });
   hd.appendChild(badge('XML'));
-  hd.appendChild(selStmts);
+  hd.appendChild(el('span', { class: 'title', text: cur.id || '', title: cur.id || '' }));
   if (cur.pos && x.srcPath) hd.appendChild(jumpBtn(cur.pos, x.srcPath, t('locate_stmt')));
   hd.appendChild(el('span', { class: 'grow' }));
   hd.appendChild(copyBtn(cur.sql));
@@ -404,6 +491,9 @@ function renderXml() {
   bd.appendChild(warnList(cur.warns) || el('div'));
   card.appendChild(bd);
   main.appendChild(card);
+
+  // 索引建议（当前渲染 SQL 的方言化建议 + DDL）
+  main.appendChild(indexCard(cur.index));
 
   // 动态条件
   var flags = cur.flags || [];
@@ -579,10 +669,12 @@ document.getElementById('open-settings').addEventListener('click', function () {
 });
 document.getElementById('lang-toggle').title = I18N.zh.lang_toggle_tt;
 document.getElementById('lang-toggle').addEventListener('click', function () {
-  // 中/EN 会话内切换；持久化请在设置 → MyBatis TransQL → 界面语言中选择
+  // 中/EN 会话内切换：同时通知插件按新语言重建全部文案（含索引建议正文）；
+  // 持久化请在设置 → MyBatis TransQL → 界面语言中选择
   state.lang = state.lang === 'zh' ? 'en' : 'zh';
   state.langPinned = true;
   applyI18n();
+  if (hasHost) send({ op: 'set-lang', lang: state.lang });
   render();
 });
 
@@ -609,10 +701,12 @@ function onMsg(text) {
       if (state.wantCopy) { state.wantCopy = false; copy(sqlCopy); }
     } else if (v.tab === 'xml' && v.item) {
       if (state.xml) {
+        // 选中语句随 payload 下发（stmtId）；平铺按钮由 render() 重建；
+        // mapperPos 全量随发（语句切换后新选中项的跳转信息）
+        if (v.stmtId) state.xml.selectedId = v.stmtId;
+        if (v.mapperPos) state.xmlMapperPos = v.mapperPos;
         state.xml.current = v.item;
-        var sel = document.querySelector('select.in');
         render();
-        if (sel) sel.value = state.xml.selectedId;
       }
     } else {
       applyData(v.tab, v.data);
@@ -630,11 +724,22 @@ function applyData(tab, data) {
 
 if (hasHost) {
   window.openidea.onMessage(onMsg);
+  // 浏览器/系统语言上报（auto 模式兜底：英文 IDE + 中文系统 → 中文面板），
+  // 必须早于首次数据拉取，保证首个 show 即正确语言
+  send({ op: 'lang-report', lang: (navigator.language || navigator.browserLanguage || '') });
   // 初始拉取
   send({ op: 'switch-tab', tab: 'wrapper' });
+  // 面板可见即感测：焦点编辑器是 Mapper XML 时插件侧自动填充 XML 页签
+  send({ op: 'view-visible' });
 } else {
   document.getElementById('bridge-off').style.display = 'block';
 }
+
+// 从后台切回面板（visibility 由 hidden → visible）时重新感测：
+// 焦点 XML 文件变了 / 内容改了 → 插件侧静默重解析，免去手动跑命令
+document.addEventListener('visibilitychange', function () {
+  if (hasHost && document.visibilityState === 'visible') send({ op: 'view-visible' });
+});
 
 // 主题变量桥接（HTML bodies / web view 提供时生效）
 if (window.openidea && window.openidea.onThemeChange) {

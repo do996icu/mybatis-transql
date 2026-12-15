@@ -44,6 +44,8 @@ pub struct WrapperPreview {
     pub stmt_kind: &'static str,
     /// 所在顶层语句的字节区间 [start, end)（面板定位用）
     pub src_region: Option<(usize, usize)>,
+    /// 索引建议上下文：列类型 + 主键（实体 @TableId 回读；静态分析证据链）
+    pub advise: crate::index_advisor::AdviseCtx,
 }
 
 // ---------------------------------------------------------------------------
@@ -74,14 +76,16 @@ const WRAPPER_BUILDERS: &[&str] = &[
     "set", "setSql",
 ];
 
-/// 消费方方法 → 语句类型与词典 key（文案见 i18n）。
+/// 消费方方法 → 语句类型与词典 key（文案见 i18n，{0} = 方法名）。
+/// 含 yjk-zhyy 平台 BaseMapperPlus 扩展（selectVo*）与 isWrapper 型 exists。
 fn consumer_kind(name: &str) -> Option<(&'static str, &'static str)> {
     Some(match name {
-        "selectList" | "selectMaps" => ("SELECT", "meta_consumed_list"),
-        "selectOne" => ("SELECT", "meta_consumed_one"),
+        "selectList" | "selectMaps" | "selectVoList" => ("SELECT", "meta_consumed_list"),
+        "selectOne" | "selectVoOne" => ("SELECT", "meta_consumed_one"),
         "selectCount" => ("SELECT", "meta_consumed_count"),
         "selectObjs" => ("SELECT", "meta_consumed_objs"),
-        "selectPage" | "selectMapsPage" => ("SELECT", "meta_consumed_page"),
+        "selectPage" | "selectMapsPage" | "selectVoPage" => ("SELECT", "meta_consumed_page"),
+        "exists" => ("SELECT", "meta_consumed_exists"),
         "update" => ("UPDATE", "meta_consumed_update"),
         "delete" | "remove" => ("DELETE", "meta_consumed_delete"),
         _ => return None,
@@ -271,43 +275,61 @@ impl<'a> Collector<'a> {
             return;
         }
         // 1) 消费方调用：mapper.selectList(<chain>) / service.update(ent, <chain>)
-        if let Expr::MethodCall { name, args, .. } = e {
-            if consumer_kind(name).is_some() {
-                if let Some(a) = args.iter().rev().find(|a| is_wrapper_chain(a)) {
-                    match find_chain_root(a) {
-                        Some(ChainRoot::Var(v)) => {
-                            // 变量链进组，同时记录消费方
-                            self.push_item(v, block, ChainItem { expr: a.clone(), region, guard: guard.cloned() }, Some(name.clone()));
+        // 链定位：消费点可能在链首（`mapper.selectObjs(lqw, λ)`，链尾是后续 stream API），
+        // 也可能在中段（`service.foo().selectList(w)`）。原先只看链尾名会漏判链首形态
+        // （现场：selectObjs 后缀 .stream()...distinct().toList() 被误当 Wrapper 链，
+        // 生成 SELECT DISTINCT * FROM ? 的垃圾预览 tab）。
+        if let Expr::MethodCall { .. } = e {
+            let consumer_call = chain_calls(e).into_iter().find(|c| consumer_kind(&c.name).is_some());
+            if let Some(call) = consumer_call {
+                // 消费方同名的条件方法区分（exists 撞名）：仅当实参含 Wrapper 信号
+                //（内联链或已入组的 Wrapper 变量）才按消费方处理；
+                // `lqw.exists("select 1")` 的字符串实参 → 落到分支 2 按条件方法。
+                let has_chain = call.args.iter().any(|a| is_wrapper_chain(a));
+                let has_var = call.args.iter().any(|a| match a {
+                    Expr::Ident(v) => self.groups.iter().any(|g| &g.var == v && g.block == block),
+                    _ => false,
+                });
+                if has_chain || has_var {
+                    // 消费方实参链/裸变量入组或内联预览
+                    if let Some(a) = call.args.iter().rev().find(|a| is_wrapper_chain(a)) {
+                        match find_chain_root(a) {
+                            Some(ChainRoot::Var(v)) => {
+                                // 变量链进组，同时记录消费方
+                                self.push_item(v, block, ChainItem { expr: a.clone(), region, guard: guard.cloned() }, Some(call.name.clone()));
+                            }
+                            _ => {
+                                // 内联链（factory/new）直接成预览；守卫包裹由独立处理
+                                let mut p = build_chain_preview(a, Some(&call), self.entities, self.settings, self.lang, Some(region));
+                                if let (Some(p), Some(g)) = (&mut p, guard) {
+                                    guard_wrap_statement(&mut p.statement, g);
+                                }
+                                if let Some(p) = p {
+                                    self.previews.push(p);
+                                }
+                            }
                         }
-                        root => {
-                            // 内联链（factory/new）直接成预览；守卫包裹由独立处理
-                            let mut p = build_chain_preview(a, Some(e), self.entities, self.settings, self.lang, Some(region));
-                            if let (Some(p), Some(g)) = (&mut p, guard) {
-                                guard_wrap_statement(&mut p.statement, g);
+                    } else {
+                        // 消费方裸变量入参：为同名组补记消费方（判型）
+                        for a in &call.args {
+                            if let Expr::Ident(v) = a {
+                                if let Some(g) = self.groups.iter_mut().find(|g| g.var == *v && g.block == block) {
+                                    g.consumer.get_or_insert_with(|| call.name.clone());
+                                }
                             }
-                            if let Some(p) = p {
-                                self.previews.push(p);
-                            }
-                            let _ = root;
                         }
                     }
-                } else {
-                    // 消费方裸变量入参：为同名组补记消费方（判型）
-                    for a in args {
-                        if let Expr::Ident(v) = a {
-                            if let Some(g) = self.groups.iter_mut().find(|g| g.var == *v && g.block == block) {
-                                g.consumer.get_or_insert_with(|| name.clone());
-                            }
+                    // 消费方其余参数（分页对象/λ 转换等）继续深入，但跳过已处理的链本身。
+                    // 消费点后的 stream 后缀（.stream()/.toList() 等无参调用）不递归：
+                    // 其返回值上不会再有 Wrapper 链（冷门场景由分支 3 兜底遍历）。
+                    for a in &call.args {
+                        if !is_wrapper_chain(a) {
+                            self.collect(a, region, block, guard, true);
                         }
                     }
+                    return;
                 }
-                // 消费方其余参数（分页对象等）继续深入，但跳过已处理的链本身
-                for a in args {
-                    if !is_wrapper_chain(a) {
-                        self.collect(a, region, block, guard, true);
-                    }
-                }
-                return;
+                // 无 Wrapper 信号：消费方同名的条件调用（lqw.exists("…")）→ 落到分支 2
             }
         }
         // 2) 独立链语句（`lqw.eq(...)` / `new QueryWrapper<>()...`）
@@ -412,6 +434,13 @@ fn guard_wrap_statement(statement: &mut SqlStatement, guard: &GuardInfo) {
             }
         }
     };
+    let wrap_groups = |groups: &mut Vec<GroupByItem>, n: &mut usize| {
+        for g in groups.iter_mut() {
+            if g.toggle.is_none() {
+                g.toggle = Some(next_guard_toggle(guard, n));
+            }
+        }
+    };
     let wrap_orders = |orders: &mut Vec<OrderByItem>, n: &mut usize| {
         for o in orders.iter_mut() {
             if o.toggle.is_none() {
@@ -429,6 +458,7 @@ fn guard_wrap_statement(statement: &mut SqlStatement, guard: &GuardInfo) {
     match statement {
         SqlStatement::Select(s) => {
             wrap_conds(&mut s.conditions, &mut n);
+            wrap_groups(&mut s.group_by, &mut n);
             wrap_orders(&mut s.order_by, &mut n);
             wrap_tail(&mut s.raw_tail, &mut n);
         }
@@ -559,12 +589,15 @@ fn chain_calls(e: &Expr) -> Vec<ChainCall> {
     rev
 }
 
-/// 链形判断：根有效 + 链上至少一个建造方法。
+/// 链形判断：根有效 + 链上至少一个建造方法；distinct 不单独作为链存在依据
+///（与 Java Stream 的 distinct() 撞名，`list.stream().distinct().toList()` 不是 Wrapper 链；
+/// 链上存在其它建造方法时 distinct 照常参与渲染，apply_call 不受限）。
+/// 消费方形态（mapper.selectObjs(w).stream()...）由 collect 分支 1 抢先拦截，无需在此排除。
 pub fn is_wrapper_chain(e: &Expr) -> bool {
     if find_chain_root(e).is_none() {
         return false;
     }
-    chain_calls(e).iter().any(|c| WRAPPER_BUILDERS.contains(&c.name.as_str()))
+    chain_calls(e).iter().any(|c| c.name != "distinct" && WRAPPER_BUILDERS.contains(&c.name.as_str()))
 }
 
 fn root_text_of(e: &Expr) -> String {
@@ -596,7 +629,7 @@ struct BuilderState {
     distinct: bool,
     conditions: Vec<Condition>,
     or_pending: bool,
-    group_by: Vec<ColumnRef>,
+    group_by: Vec<GroupByItem>,
     having: Option<Condition>,
     order_by: Vec<OrderByItem>,
     limit: Option<LimitClause>,
@@ -625,6 +658,8 @@ impl<'a> ChainCtx<'a> {
             entity_class_name: name.to_string(),
             table_name: names::infer_table_name(name, self.settings.naming, &self.settings.decor),
             columns: vec![],
+            column_types: HashMap::new(),
+            primary_key: None,
         }
     }
 
@@ -640,7 +675,7 @@ impl<'a> ChainCtx<'a> {
 
 fn build_chain_preview(
     chain: &Expr,
-    consumer: Option<&Expr>,
+    consumer: Option<&ChainCall>,
     entities: &EntityIndex,
     settings: &ParseSettings,
     lang: Lang,
@@ -650,10 +685,10 @@ fn build_chain_preview(
     let mut meta_parts: Vec<String> = Vec::new();
 
     // 消费方判型（最高优先）
-    if let Some(Expr::MethodCall { name, .. }) = consumer {
-        if let Some((k, why)) = consumer_kind(name) {
+    if let Some(call) = consumer {
+        if let Some((k, why)) = consumer_kind(&call.name) {
             kind = Some(k);
-            meta_parts.push(tr(lang, why, &[]));
+            meta_parts.push(tr(lang, why, &[call.name.as_str()]));
         }
     }
 
@@ -708,8 +743,8 @@ fn build_chain_preview(
     }
 
     // 消费方附加（selectCount → COUNT(*)）
-    if let Some(Expr::MethodCall { name, .. }) = consumer {
-        if name == "selectCount" {
+    if let Some(call) = consumer {
+        if call.name == "selectCount" {
             st.select_cols.push(ColumnRef { column_name: "*".into(), function: Some("COUNT".into()), ..Default::default() });
         }
     }
@@ -718,6 +753,10 @@ fn build_chain_preview(
     let statement = finish_statement(stmt_kind, st, table);
 
         Some(WrapperPreview {
+        advise: crate::index_advisor::AdviseCtx::from_parts(
+            statement.table().column_types.clone(),
+            statement.table().primary_key.clone(),
+        ),
             statement,
         meta: meta_parts.join(if lang == Lang::Zh { "；" } else { "; " }),
             root_text: root_txt,
@@ -727,7 +766,8 @@ fn build_chain_preview(
 }
 
 /// 变量组 → 合并预览：同一方法内同变量全部链语句依源码顺序汇成单条语句模型。
-/// if/else 守卫转为动态开关；无开关槽位的守卫调用（first/groupBy/last-LIMIT）留痕跳过。
+/// if/else 守卫转为动态开关；无开关槽位的守卫调用（first / last-LIMIT）留痕跳过。
+/// groupBy 自 0.3.2 起有开关槽位（关闭 = 不渲染 GROUP BY），不再跳过。
 fn build_group_preview(
     g: &VarGroup,
     entities: &EntityIndex,
@@ -740,7 +780,7 @@ fn build_group_preview(
     if let Some(cname) = &g.consumer {
         if let Some((k, why)) = consumer_kind(cname) {
             kind = Some(k);
-            meta_parts.push(tr(lang, why, &[]));
+            meta_parts.push(tr(lang, why, &[cname.as_str()]));
         }
     }
 
@@ -782,9 +822,10 @@ fn build_group_preview(
             if guard.is_some() {
                 guarded_count += 1;
             }
-            // 守卫下无开关槽位的调用：留痕跳过（first/groupBy；last 的 LIMIT 形态）
+            // 守卫下无开关槽位的调用：留痕跳过（first；last 的 LIMIT 形态）。
+            // groupBy 不在此列：其开关关闭 = 不渲染 GROUP BY 子句（SQL 仍合法）。
             if guard.is_some() {
-                let untogglable = matches!(call.name.as_str(), "first" | "groupBy")
+                let untogglable = call.name == "first"
                     || (call.name == "last"
                         && call
                             .args
@@ -799,6 +840,7 @@ fn build_group_preview(
             }
             let cond_before = st.conditions.len();
             let ob_before = st.order_by.len();
+            let gb_before = st.group_by.len();
             let tail_before = st.raw_tail.is_some();
             apply_call(call, &mut ctx, &mut st);
             if let Some(gd) = guard {
@@ -806,6 +848,11 @@ fn build_group_preview(
                     if condition_toggle_is_none(c) {
                         let t = ctx.new_toggle(&gd.source, gd.default_enabled);
                         set_condition_toggle(c, Some(t));
+                    }
+                }
+                for g2 in st.group_by.iter_mut().skip(gb_before) {
+                    if g2.toggle.is_none() {
+                        g2.toggle = Some(ctx.new_toggle(&gd.source, gd.default_enabled));
                     }
                 }
                 for o in st.order_by.iter_mut().skip(ob_before) {
@@ -837,8 +884,14 @@ fn build_group_preview(
         .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
         .map(|(s, e)| (s, e));
 
+    let statement = finish_statement(stmt_kind, st, table);
+
     Some(WrapperPreview {
-        statement: finish_statement(stmt_kind, st, table),
+        advise: crate::index_advisor::AdviseCtx::from_parts(
+            statement.table().column_types.clone(),
+            statement.table().primary_key.clone(),
+        ),
+        statement,
         meta: meta_parts.join(if lang == Lang::Zh { "；" } else { "; " }),
         root_text: g.var.clone(),
         stmt_kind,
@@ -847,8 +900,7 @@ fn build_group_preview(
 }
 
 /// 建造状态 → 语句模型（单链与合并组共用）。
-fn finish_statement(stmt_kind: &str, st: BuilderState, table: TableInfo) -> SqlStatement {
-    match stmt_kind {
+fn finish_statement(stmt_kind: &str, st: BuilderState, table: TableInfo) -> SqlStatement {    match stmt_kind {
         "UPDATE" => SqlStatement::Update(UpdateStatement {
             table,
             table_alias: None,
@@ -1049,7 +1101,7 @@ fn apply_call(call: &ChainCall, ctx: &mut ChainCtx, st: &mut BuilderState) {
             let mut got = 0;
             for a in &call.args {
                 if let Some(c) = col_of_expr(a, ctx) {
-                    st.group_by.push(c);
+                    st.group_by.push(GroupByItem { column: c, toggle: None });
                     got += 1;
                 }
             }
@@ -1266,6 +1318,19 @@ fn strip_flag(call: &ChainCall) -> (Option<(String, bool)>, Vec<Expr>) {
     if is_col_value_method && rest.len() == 3 && is_runtime_boolish(&rest[0]) {
         let src = rest.remove(0).source_text();
         return (Some((src, true)), rest); // 无法定值 → 默认渲染（宁可多渲染不静默丢）
+    }
+    // 运行期布尔启发：集合 / 范围方法的布尔重载
+    // （in/notIn(cond, col, coll) 3 参；between/notBetween(cond, col, lo, hi) 4 参。
+    //   首参为 CollUtil.isNotEmpty 等判空/判等调用时视为条件开关，否则首参会被
+    //   误当列引用导致整条 in/between 丢弃进 unknown。）
+    let coll_arity = match call.name.as_str() {
+        "in" | "notIn" => 3,
+        "between" | "notBetween" => 4,
+        _ => 0,
+    };
+    if coll_arity > 0 && rest.len() == coll_arity && is_runtime_boolish(&rest[0]) {
+        let src = rest.remove(0).source_text();
+        return (Some((src, true)), rest); // 同上：默认渲染 + 开关可勾选
     }
     // 运行期布尔启发：逻辑组方法（and/or(cond, consumer)）
     let is_group_method = matches!(call.name.as_str(), "and" | "or" | "nested" | "func");
@@ -1532,13 +1597,11 @@ fn drop_condition(unknown: &mut Vec<String>, label: &str, or_pending: &mut bool)
 }
 
 /// 消费方首个非 wrapper 参数若为 `new User()` → 主实体类提示。
-fn consumer_entity_arg(consumer: Option<&Expr>) -> Option<String> {
+fn consumer_entity_arg(consumer: Option<&ChainCall>) -> Option<String> {
     let call = consumer?;
-    if let Expr::MethodCall { name, args, .. } = call {
-        if name == "update" {
-            if let Some(Expr::New { type_name, .. }) = args.first() {
-                return Some(type_name.rsplit('.').next().unwrap_or(type_name).to_string());
-            }
+    if call.name == "update" {
+        if let Some(Expr::New { type_name, .. }) = call.args.first() {
+            return Some(type_name.rsplit('.').next().unwrap_or(type_name).to_string());
         }
     }
     None
@@ -1715,6 +1778,60 @@ return lqw;"#;
         assert!(!s_off.contains("ORDER BY"), "全关后无排序: {s_off}");
     }
 
+    #[test]
+    fn if_guard_group_by_becomes_toggle() {
+        // 用户真实场景（UpmsRoleVsMenu，0.3.1 前守卫下 groupBy 被整体丢弃并留
+        // "未并入渲染" 警告）：整条链都在 if 守卫内时 GROUP BY 必须保留渲染。
+        // 0.3.2 起 groupBy 有开关槽位：守卫转开关、默认启用、可勾选剔除。
+        let src = r#"if (CollUtil.isNotEmpty(listedSystemIds)) {
+    LambdaQueryWrapper<UpmsRoleVsMenu> lqwUrm = Wrappers.lambdaQuery(UpmsRoleVsMenu.class);
+    lqwUrm.select(UpmsRoleVsMenu::getRoleId);
+    lqwUrm.eq(UpmsRoleVsMenu::getInvalidFlag, ManageConstant.ZERO_INT);
+    lqwUrm.in(UpmsRoleVsMenu::getListedSystemId, listedSystemIds);
+    lqwUrm.in(UpmsRoleVsMenu::getHospitalId, List.of(bo.getHospitalId(), "-1"));
+    lqwUrm.groupBy(UpmsRoleVsMenu::getRoleId);
+    roleVsMenuMapper.selectObjs(lqwUrm, roleId -> roleId.toString());
+}"#;
+        let out = analyze_source(src, &HashMap::new(), &ParseSettings::default());
+        assert_eq!(out.len(), 1, "单预览: {out:?}");
+        let p = &out[0];
+        // groupBy 不再留痕跳过（不得进未识别，也不再有“未并入渲染”警告）
+        let unknown = match &p.statement {
+            crate::model::SqlStatement::Select(s) => s.unknown_methods.clone(),
+            _ => vec![],
+        };
+        assert!(
+            unknown.iter().all(|u| !u.contains("groupBy") && !u.contains("未并入渲染")),
+            "groupBy 必须正常并入渲染: {unknown:?}"
+        );
+        // 默认渲染：GROUP BY role_id 在，守卫来源开关挂上
+        let s = sql(p);
+        assert!(s.contains("SELECT role_id"), "{s}");
+        assert!(s.contains("GROUP BY role_id"), "守卫内 groupBy 必须并入渲染: {s}");
+        assert!(s.contains("listed_system_id IN"), "{s}");
+        assert!(s.contains("hospital_id IN"), "{s}");
+        let toggles = crate::sqlgen::all_toggles(&p.statement);
+        let gb_toggles: Vec<_> = match &p.statement {
+            crate::model::SqlStatement::Select(sel) => {
+                sel.group_by.iter().filter_map(|g| g.toggle.as_ref()).collect()
+            }
+            _ => vec![],
+        };
+        assert_eq!(gb_toggles.len(), 1, "groupBy 挂守卫开关: {gb_toggles:?}");
+        assert!(gb_toggles[0].default_enabled, "默认渲染（if 运行期真）");
+        assert!(toggles.iter().any(|t| t.id == gb_toggles[0].id), "开关进全量列表: {toggles:?}");
+        // 关闭该开关 → GROUP BY 整段剔除（模拟 if 假）
+        let off: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let s_off = generate(
+            &p.statement,
+            &RenderOptions { enabled_condition_ids: Some(&off), ..Default::default() },
+        )
+        .sql;
+        assert!(!s_off.contains("GROUP BY"), "关闭守卫开关后剔除 GROUP BY: {s_off}");
+        // 条件也全关 → 无 WHERE（整条链都在守卫内的完整 else 模拟）
+        assert!(!s_off.contains("WHERE"), "全关后无 WHERE: {s_off}");
+    }
+
 #[test]
     fn lambda_query_chain_select() {
         let src = r#"
@@ -1825,6 +1942,7 @@ return lqw;"#;
                 entity_class_name: "User".into(),
                 table_name: "sys_user".into(),
                 columns: vec!["id".into(), "user_name".into(), "age".into()],
+                ..Default::default()
             },
         );
         let src = r#"userMapper.selectList(new LambdaQueryWrapper<User>().eq(User::getUserName, "Tom"))"#;
@@ -1913,11 +2031,108 @@ return lqw;"#;
     }
 
     #[test]
+    fn in_with_runtime_bool_flag() {
+        // in(cond, col, coll) 布尔重载：CollUtil.isNotEmpty 等判空调用作首参时
+        // 应剥离为条件开关并默认渲染，不得整条丢弃进 unknown
+        let src = r#"new LambdaQueryWrapper<User>().in(CollUtil.isNotEmpty(bo.getIds()), User::getId, bo.getIds())"#;
+        let out = analyze_source(src, &HashMap::new(), &ParseSettings::default());
+        let g = generate(&out[0].statement, &RenderOptions::default());
+        assert!(g.sql.contains("id IN (?)"), "sql: {}", g.sql);
+        match &out[0].statement {
+            SqlStatement::Select(s) => {
+                assert!(s.unknown_methods.is_empty(), "unknown: {:?}", s.unknown_methods);
+                let t = s.conditions[0].toggle().as_ref().expect("应有条件开关");
+                assert!(t.default_enabled, "运行期条件默认渲染");
+                assert!(t.source.contains("CollUtil.isNotEmpty(bo.getIds())"), "source: {}", t.source);
+            }
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn between_with_runtime_bool_flag() {
+        // between(cond, col, lo, hi) 4 参布尔重载同源
+        let src = r#"new LambdaQueryWrapper<User>().between(StringUtils.isNotBlank(bo.getRange()), User::getAge, lo, hi)"#;
+        let out = analyze_source(src, &HashMap::new(), &ParseSettings::default());
+        let g = generate(&out[0].statement, &RenderOptions::default());
+        assert!(g.sql.contains("age BETWEEN ? AND ?"), "sql: {}", g.sql);
+    }
+
+    #[test]
+    fn in_plain_varargs_still_works() {
+        // 无布尔首参的可变参数 in(col, v1, v2) 不受布尔启发影响
+        let src = r#"new LambdaQueryWrapper<User>().in(User::getStatus, 1, 2)"#;
+        let out = analyze_source(src, &HashMap::new(), &ParseSettings::default());
+        let g = generate(&out[0].statement, &RenderOptions::default());
+        assert!(g.sql.contains("status IN (1, 2)"), "sql: {}", g.sql);
+    }
+
+    #[test]
     fn lambda_block_consumer_in_method() {
         let src = r#"userMapper.selectPage(page, new LambdaQueryWrapper<User>().eq(User::getAge, 1))"#;
         let p = parse_one(src);
         assert!(p.meta.contains("selectPage"));
         let s = sql(&p);
         assert!(s.contains("WHERE age = 1"), "{}", s);
+    }
+
+    #[test]
+    fn consumer_stream_suffix_not_a_wrapper_chain() {
+        // 用户现场（FeignYjkUserServiceImpl，0.3.2 报警）：消费方调用后接
+        // .stream().flatMap().distinct().toList() Java Stream 后缀，链尾 toList
+        // 不在消费方名单 → 消费方识别曾被整条绕过；Stream 的 distinct() 又与
+        // Wrapper distinct 撞名 → 生成以 mapper 变量为根的垃圾预览
+        // （SELECT DISTINCT * FROM ?）。修复后：消费方在链上定位（不限链尾），
+        // lqwRvm 组挂 selectObjs 判型，垃圾预览不再产生。
+        let src = r#"if (CollUtil.isNotEmpty(roleIds)) {
+    LambdaQueryWrapper<UpmsRoleVsMenu> lqwRvm = Wrappers.lambdaQuery(UpmsRoleVsMenu.class);
+    lqwRvm.in(UpmsRoleVsMenu::getRoleId, roleIds);
+    lqwRvm.eq(UpmsRoleVsMenu::getInvalidFlag, 0);
+    lqwRvm.select(UpmsRoleVsMenu::getListedSystemId);
+    List<String> listedSystemIds = roleVsMenuMapper.selectObjs(lqwRvm, o -> o.toString())
+        .stream().flatMap(s -> Arrays.stream(s.split(","))).distinct().toList();
+}"#;
+        let out = analyze_source(src, &HashMap::new(), &ParseSettings::default());
+        assert_eq!(out.len(), 1, "仅 lqwRvm 一个预览: {out:?}");
+        let p = &out[0];
+        assert_eq!(p.root_text, "lqwRvm", "根是 Wrapper 变量");
+        assert!(p.meta.contains("selectObjs"), "组挂消费方判型: {}", p.meta);
+        let s = sql(p);
+        assert!(s.contains("SELECT listed_system_id"), "{s}");
+        assert!(s.contains("FROM upms_role_vs_menu"), "{s}");
+        assert!(s.contains("role_id IN"), "{s}");
+        // 垃圾形态不得出现
+        assert!(!s.contains("DISTINCT"), "Stream distinct 不得混入 SQL: {s}");
+        assert!(!s.contains("FROM ?"), "不得有表名占位: {s}");
+        let unknown = match &p.statement {
+            crate::model::SqlStatement::Select(sel) => sel.unknown_methods.clone(),
+            _ => vec![],
+        };
+        assert!(
+            unknown.iter().all(|u| !u.contains("selectObjs") && !u.contains("stream") && !u.contains("toList")),
+            "消费点与 stream 后缀不留痕: {unknown:?}"
+        );
+    }
+
+    #[test]
+    fn plain_stream_chain_is_not_a_wrapper_chain() {
+        // 普通 Java Stream 链：distinct 撞名防护（无消费方、无 Wrapper 信号 → 不生成预览）
+        let src = r#"List<String> ids = sysUserVos.stream().map(vo -> vo.getUserName()).distinct().toList();"#;
+        let out = analyze_source(src, &HashMap::new(), &ParseSettings::default());
+        assert!(out.is_empty(), "纯 Stream 链不得生成预览: {out:?}");
+    }
+
+    #[test]
+    fn mapper_exists_wrapper_is_consumer() {
+        // BaseMapper.exists(Wrapper)（MyBatis-Plus 3.5.x）与 Wrapper 条件方法 exists("sql") 撞名：
+        // 实参是内联 Wrapper 链 → 消费方（存在性 SELECT）；字符串实参 → 条件方法（exists_subquery 测试覆盖）。
+        let src = r#"boolean has = userMapper.exists(new LambdaQueryWrapper<SysUser>().eq(SysUser::getUserName, name));"#;
+        let out = analyze_source(src, &HashMap::new(), &ParseSettings::default());
+        assert_eq!(out.len(), 1, "单预览: {out:?}");
+        let p = &out[0];
+        assert!(p.meta.contains("exists"), "消费方判型: {}", p.meta);
+        let s = sql(p);
+        assert!(s.contains("FROM sys_user"), "{s}");
+        assert!(s.contains("user_name = ?"), "{s}");
     }
 }

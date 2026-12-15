@@ -63,6 +63,13 @@
       "enum": ["on", "off"],
       "default": "on",
       "description": "test 里数值属性带 != '' 会把 0 误判为空；需能定位到属性类型才报"
+    },
+    "indexDialect": {
+      "type": "string",
+      "title": "索引建议：数据库方言 / Index advice: dialect",
+      "enum": ["MySQL", "TiDB", "PostgreSQL", "Oracle", "达梦", "OceanBase"],
+      "default": "MySQL",
+      "description": "DDL 与注意事项按方言生成（Wrapper / XML 预览下方的索引建议区）；OceanBase 按 MySQL 模式，达梦按 Oracle 语法系"
     }
   }
 }

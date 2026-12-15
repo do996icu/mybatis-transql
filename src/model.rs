@@ -2,6 +2,8 @@
 //!
 //! 「解析 → 模型 → 渲染（可带勾选/回填）」三段结构，便于动态条件开关与参数回填重渲染。
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 /// 值：静态字面量（可直接渲染进 SQL 或占位）或运行期占位（`?` + 来源）。
@@ -291,6 +293,16 @@ pub struct OrderByItem {
     pub toggle: Option<ConditionToggle>,
 }
 
+/// GROUP BY 项。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupByItem {
+    pub column: ColumnRef,
+    /// if/布尔守卫开关（无则恒渲染；关闭 = 不渲染 GROUP BY 子句，SQL 仍合法）
+    #[serde(default)]
+    pub toggle: Option<ConditionToggle>,
+}
+
 /// 原生尾缀（last(...) 非 LIMIT 形态）：可带 if/布尔守卫开关。
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -333,6 +345,13 @@ pub struct TableInfo {
     pub table_name: String,
     /// 全部列（实体不可读时为空 → SELECT 渲染用 * 或仅显式列）
     pub columns: Vec<String>,
+    /// 列名 → Java 字段类型简单名（索引建议的隐式转换证据；实体不可读时为空）
+    #[serde(default)]
+    pub column_types: HashMap<String, String>,
+    /// 主键列（@TableId/_id 回退推断；含基类声明不可见/未注解场景的启发）。
+    /// 索引建议用：主键等值已走聚簇索引，普通/唯一索引建议应跳过。
+    #[serde(default)]
+    pub primary_key: Option<String>,
 }
 
 impl TableInfo {
@@ -350,6 +369,17 @@ pub enum SqlStatement {
     Delete(DeleteStatement),
 }
 
+impl SqlStatement {
+    /// 三类语句统一的表信息。
+    pub fn table(&self) -> &TableInfo {
+        match self {
+            SqlStatement::Select(s) => &s.table,
+            SqlStatement::Update(s) => &s.table,
+            SqlStatement::Delete(s) => &s.table,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelectStatement {
@@ -359,7 +389,7 @@ pub struct SelectStatement {
     pub distinct: bool,
     pub conditions: Vec<Condition>,
     pub joins: Vec<JoinClause>,
-    pub group_by: Vec<ColumnRef>,
+    pub group_by: Vec<GroupByItem>,
     pub having: Option<Condition>,
     pub order_by: Vec<OrderByItem>,
     pub limit: Option<LimitClause>,

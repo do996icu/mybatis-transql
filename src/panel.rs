@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::annotation;
 use crate::check::{self, CheckCtx, Rule, TypeIndex};
 use crate::i18n::{self, Lang, tr};
+use crate::index_advisor::{self, Dialect};
 use crate::java::chain::{self, EntityIndex, ParseSettings, WrapperPreview};
 use crate::model::SqlStatement;
 use openidea_plugin::{Error, Invocation, NotificationLevel, Position, Range, host};
@@ -43,6 +44,8 @@ pub struct Panel {
     /// XML 解析来源（编辑器全文与路径）：供「跳转到源码」
     pub xml_src_path: String,
     pub xml_src_text: String,
+    /// namespace.id → (Mapper.java 路径, 方法 0-based 行号)：平铺按钮跳转 Java 接口
+    pub xml_mapper_pos: HashMap<String, (String, u32)>,
     // 日志
     pub log_items: Vec<RestoredSql>,
     // SQL → Java
@@ -99,6 +102,7 @@ impl Panel {
                     "srcPath": self.xml_src_path,
                     "stmts": self.xml_stmts.iter().map(|(id, kind)| json!({"id": id, "kind": kind})).collect::<Vec<_>>(),
                     "selectedId": self.xml_selected_id,
+                    "mapperPos": self.xml_mapper_pos.iter().map(|(id, (path, line))| json!({"id": id, "path": path, "line": line})).collect::<Vec<_>>(),
                     "current": {
                         "id": self.xml_selected_id,
                         "pos": pos_json(stmt_pos),
@@ -106,6 +110,7 @@ impl Panel {
                         "params": r.params,
                         "flags": flags,
                         "warns": warns,
+                        "index": index_advice_json(&r.sql, &index_advisor::AdviseCtx::default(), self.lang),
                     }
                 })
             }
@@ -165,9 +170,54 @@ impl Panel {
         // 语言状态随每条消息刷新（设置项变化后下一条消息即生效）
         self.lang = i18n::current();
         match op {
+            "lang-report" => {
+                // webview 挂载时上报浏览器/系统语言（auto 兜底信号）：
+                // 英文 IDE + 中文系统的用户由此首次显示即中文，无需手动切换。
+                // 上报后刷新面板语言并全量重建下发（命令先于 webview 挂载的场景也立即矫正）。
+                let code = v.get("lang").and_then(Value::as_str).unwrap_or_default().to_string();
+                crate::i18n::set_browser_lang(&code);
+                self.lang = i18n::current();
+                Ok(Some(self.build_show_current()))
+            }
+            "set-lang" => {
+                // 会话内语言切换（前端「中/EN」按钮）：面板全量文案（含索引建议）
+                // 由本语言重建下发；持久化仍走设置项 locale。
+                let code = v.get("lang").and_then(Value::as_str).unwrap_or("zh");
+                self.lang = if code.eq_ignore_ascii_case("en") { Lang::En } else { Lang::Zh };
+                Ok(Some(self.build_show_current()))
+            }
             "switch-tab" => {
                 if let Some(t) = v.get("tab").and_then(Value::as_str) {
                     self.tab = t.to_string();
+                }
+                Ok(Some(self.build_show_current()))
+            }
+            "view-visible" => {
+                // 面板可见（webview 挂载 / 从后台切回）：焦点编辑器是 Mapper XML 时
+                // 自动解析填充 XML 页签（IDE 都知道面包屑了，面板不应是空的）。
+                // 语义：同文件同内容跳过（不反复解析）；全文解析（自动感测无视选区）；
+                // 空/非 XML/解析失败静默保持现状；wrapper 页签仍空时随焦点切到 xml，
+                // 用户停在 log/java/checks 页签则只更新数据不抢焦点。
+                if let Some(editor) = ctx.editor() {
+                    let path = editor.path();
+                    if path.to_lowercase().ends_with(".xml") {
+                        if let Ok(doc) = editor.document() {
+                            let text = doc.text;
+                            let unchanged =
+                                path == self.xml_src_path && text == self.xml_src_text;
+                            if !text.trim().is_empty() && !unchanged {
+                                self.xml_src_path = path;
+                                self.xml_src_text = text.clone();
+                                load_xml_quiet(self, &text, ctx.project().as_ref());
+                                if !self.xml_stmts.is_empty()
+                                    && self.wrappers.is_empty()
+                                    && self.tab == "wrapper"
+                                {
+                                    self.tab = "xml".into();
+                                }
+                            }
+                        }
+                    }
                 }
                 Ok(Some(self.build_show_current()))
             }
@@ -251,7 +301,8 @@ impl Panel {
                     let pos = stmt_pos_of(&self.xml_src_text, &short).or_else(|| self.xml_stmt_pos.get(&short).copied());
                     let payload = json!({
                         "type": "updated", "tab": "xml", "lang": self.lang.code(), "stmtId": self.xml_selected_id,
-                        "item": { "pos": pos_json(pos), "sql": r.sql, "params": r.params, "flags": flags, "warns": r.warns }
+                        "mapperPos": self.xml_mapper_pos.iter().map(|(id, (path, line))| json!({"id": id, "path": path, "line": line})).collect::<Vec<_>>(),
+                        "item": { "pos": pos_json(pos), "sql": r.sql, "params": r.params, "flags": flags, "warns": r.warns, "index": index_advice_json(&r.sql, &index_advisor::AdviseCtx::default(), self.lang) }
                     });
                     return Ok(Some(payload.to_string()));
                 }
@@ -313,8 +364,18 @@ impl Panel {
     }
 }
 
+/// 索引建议方言（设置 indexDialect，用户手动指定；缺省 MySQL）。
+fn dialect_from_settings() -> Dialect {
+    Dialect::from_setting(&host::setting_string("indexDialect").unwrap_or_default())
+}
+
+/// 渲染 SQL → 索引建议 payload（index 字段）。
+/// ctx 含主键（实体 @TableId 回读）：主键等值会触发 R0 提示并抑制二级索引建议。
+fn index_advice_json(sql: &str, ctx: &index_advisor::AdviseCtx, lang: Lang) -> Value {
+    index_advisor::report_json(&index_advisor::advise_with(sql, dialect_from_settings(), ctx, lang))
+}
+
 /// 单条 Wrapper 预览的 payload（含当前渲染 SQL / 参数 / 开关 / 源码位置）。
-/// 位置（0-based [line, col, len]）：在 src_text 中反查来源文本，找不到为 null。
 fn wrapper_payload(p: &WrapperPreview, _selected: bool, opts: &RenderOptions, src_text: &str) -> Value {
     let g = sqlgen::generate(&p.statement, opts);
     let compact = sqlgen::generate(&p.statement, &RenderOptions { compact: true, ..*opts }).sql;
@@ -370,6 +431,7 @@ fn wrapper_payload(p: &WrapperPreview, _selected: bool, opts: &RenderOptions, sr
         "togglePos": toggle_pos,
         "paramPos": param_pos,
         "unknown": unknown,
+        "index": index_advice_json(&g.sql, &p.advise, opts.lang),
     })
 }
 
@@ -543,16 +605,83 @@ pub fn load_wrappers(
     chain::analyze_source_lang(src, &entities, settings, lang)
 }
 
-/// 解析 Mapper XML 文本并填充 XML 状态。
+/// 解析 Mapper XML 文本并填充 XML 状态时所需的辅助定位。
 /// 跨文件 include：refid 带命名空间前缀（`Common.cols` / `com.xx.Common.cols`）时
-/// 按 namespace 尾段名 find_files 定位外部 XML，解析其片段并入（限深 4 / 每文件一次）。
-pub fn load_xml(panel: &mut Panel, xml_text: &str, project: Option<&openidea_plugin::host::Project>) {
+/// namespace（全限定或尾段）→ Mapper.java glob（尾段名 + .java）。
+pub fn java_glob_for_namespace(ns: &str) -> String {
+    let tail = ns.rsplit('.').next().unwrap_or(ns);
+    format!("**/{}.java", tail)
+}
+
+/// 在 Mapper.java 源码中定位接口方法（0-based 行号）。
+/// 匹配：方法名(  出现在行首去空格后的任意位置且该行以 ); 或 { 结尾的上一段——
+/// 简化实现：找 ` 方法名(` token（前有空白），返回该行。
+pub fn locate_method_line(java_src: &str, method: &str) -> Option<u32> {
+    let needle = format!(" {method}(");
+    let needle_tab = format!("\t{method}(");
+    for (i, line) in java_src.lines().enumerate() {
+        if line.contains(&needle) || line.contains(&needle_tab) || line.trim_start().starts_with(&format!("{method}(")) {
+            return Some(i as u32);
+        }
+    }
+    None
+}
+
+/// 解析 Mapper.java：接口全限定名核对 + 各语句方法行号。
+/// namespace 尾段类名（如 RefundApplyMapper）匹配文件名；核对文件内含该类声明。
+fn load_mapper_positions(
+    project: Option<&openidea_plugin::host::Project>,
+    stmts: &[(String, String)],
+) -> HashMap<String, (String, u32)> {
+    let mut out = HashMap::new();
+    let Some(project) = project else { return out };
+    // namespace → 候选 Java 文件（每个 namespace 只找一次）
+    let mut ns_cache: HashMap<String, Option<(String, String)>> = HashMap::new();
+    for (full_id, _) in stmts {
+        let Some((ns, method)) = full_id.rsplit_once('.') else { continue };
+        if !ns_cache.contains_key(ns) {
+            let glob = java_glob_for_namespace(ns);
+            let tail = ns.rsplit('.').next().unwrap_or(ns).to_string();
+            let mut hit: Option<(String, String)> = None;
+            for f in project.find_files(&glob, 3).unwrap_or_default().iter().take(1) {
+                if let Ok(text) = project.read_file(f) {
+                    // 类声明核对（区分接口与实现：接口文件名尾段即类名）
+                    if text.contains(&format!("interface {tail}")) || text.contains(&format!("class {tail}")) {
+                        hit = Some((f.clone(), text));
+                        break;
+                    }
+                }
+            }
+            ns_cache.insert(ns.to_string(), hit);
+        }
+        let Some((path, text)) = ns_cache.get(ns).cloned().flatten() else { continue };
+        if let Some(line) = locate_method_line(&text, method) {
+            out.insert(full_id.clone(), (path, line));
+        }
+    }
+    out
+}
+
+/// 解析 Mapper XML 文本并填充 XML 状态（静默版）。
+/// 面板自动感测使用：解析失败不弹通知（免打扰），静默保持现状。
+/// 跨文件 include：refid 带命名空间前缀时按 namespace 尾段名 find_files
+/// 定位外部 Mapper XML，解析其片段并入（限深 4 / 每文件一次）。
+pub fn load_xml_quiet(panel: &mut Panel, xml_text: &str, project: Option<&openidea_plugin::host::Project>) {
+    if load_xml_inner(panel, xml_text, project).is_err() {
+        // 自动感测失败静默：面板保持空态/旧数据，无打扰
+    }
+}
+
+/// 解析并填充；解析失败返回 Err（调用方决定是否提示）。是否填充由内部完成
+/// （成功路径已写入面板状态；失败路径不改动已有状态）。
+fn load_xml_inner(
+    panel: &mut Panel,
+    xml_text: &str,
+    project: Option<&openidea_plugin::host::Project>,
+) -> Result<(), String> {
     let doc = match xml::parse_document(xml_text) {
         Ok(d) => d,
-        Err(e) => {
-            host::notify(NotificationLevel::Warning, "MyBatis TransQL", &tr(panel.lang, "warn_xml_parse", &[e.to_string().as_str()]));
-            return;
-        }
+        Err(e) => return Err(e.to_string()),
     };
     let mut fragments = xml::build_fragments(&doc);
     // 可用才做跨文件解析（预览片段粘贴时无 project）
@@ -586,10 +715,20 @@ pub fn load_xml(panel: &mut Panel, xml_text: &str, project: Option<&openidea_plu
     let first_id = stmts.first().map(|(id, _)| id.clone()).unwrap_or_default();
     let selected_el = elements.get(&first_id).cloned();
     panel.xml_fragments = fragments;
-    panel.xml_stmts = stmts;
+    panel.xml_stmts = stmts.clone();
     panel.xml_stmt_elements = elements;
     panel.xml_selected_id = first_id;
     panel.xml_selected_stmt = selected_el;
+    // Mapper.java 接口方法定位（平铺按钮的「跳转 Java」图标）
+    panel.xml_mapper_pos = load_mapper_positions(project, &stmts);
+    Ok(())
+}
+
+/// 命令入口用的带提示版本：解析失败弹警告（用户主动触发，需要知道原因）。
+pub fn load_xml(panel: &mut Panel, xml_text: &str, project: Option<&openidea_plugin::host::Project>) {
+    if let Err(e) = load_xml_inner(panel, xml_text, project) {
+        host::notify(NotificationLevel::Warning, "MyBatis TransQL", &tr(panel.lang, "warn_xml_parse", &[e.as_str()]));
+    }
 }
 
 /// 递归解析带命名空间前缀的外部 include（限深 4，同名 namespace 只加载一次）。
@@ -776,13 +915,13 @@ pub fn run_checks(
                     let stmt = if s.kind == "UPDATE" {
                         crate::model::SqlStatement::Update(crate::model::UpdateStatement {
                             limit,
-                            table: crate::model::TableInfo { entity_class_name: String::new(), table_name: table, columns: vec![] },
+                            table: crate::model::TableInfo { entity_class_name: String::new(), table_name: table, columns: vec![], column_types: HashMap::new(), primary_key: None },
                             ..Default::default()
                         })
                     } else {
                         crate::model::SqlStatement::Delete(crate::model::DeleteStatement {
                             limit,
-                            table: crate::model::TableInfo { entity_class_name: String::new(), table_name: table, columns: vec![] },
+                            table: crate::model::TableInfo { entity_class_name: String::new(), table_name: table, columns: vec![], column_types: HashMap::new(), primary_key: None },
                             ..Default::default()
                         })
                     };
@@ -817,13 +956,13 @@ pub fn run_checks(
                     let mut report = check::CheckReport::default();
                     let stmt = if a.kind == "UPDATE" {
                         crate::model::SqlStatement::Update(crate::model::UpdateStatement {
-                            table: crate::model::TableInfo { entity_class_name: String::new(), table_name: table, columns: vec![] },
+                            table: crate::model::TableInfo { entity_class_name: String::new(), table_name: table, columns: vec![], column_types: HashMap::new(), primary_key: None },
                             limit: r.sql.to_ascii_uppercase().contains("LIMIT").then(|| crate::model::LimitClause { offset: None, count: crate::model::SqlValue::number_literal("1") }),
                             ..Default::default()
                         })
                     } else {
                         crate::model::SqlStatement::Delete(crate::model::DeleteStatement {
-                            table: crate::model::TableInfo { entity_class_name: String::new(), table_name: table, columns: vec![] },
+                            table: crate::model::TableInfo { entity_class_name: String::new(), table_name: table, columns: vec![], column_types: HashMap::new(), primary_key: None },
                             limit: r.sql.to_ascii_uppercase().contains("LIMIT").then(|| crate::model::LimitClause { offset: None, count: crate::model::SqlValue::number_literal("1") }),
                             ..Default::default()
                         })

@@ -410,7 +410,7 @@ mod tests {
 
     fn mk_update(where_conds: Vec<Condition>, limit: Option<u64>) -> SqlStatement {
         SqlStatement::Update(UpdateStatement {
-            table: TableInfo { entity_class_name: "User".into(), table_name: "user".into(), columns: vec![] },
+            table: TableInfo { entity_class_name: "User".into(), table_name: "user".into(), columns: vec![], ..Default::default() },
             table_alias: None,
             sets: vec![],
             raw_set: None,

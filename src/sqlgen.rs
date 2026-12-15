@@ -73,7 +73,7 @@ pub fn collect_toggles(cond: &Condition, out: &mut Vec<ConditionToggle>) {
     }
 }
 
-/// 语句层面收集全部开关（含 ORDER BY 与原生尾缀上的守卫开关）。
+/// 语句层面收集全部开关（含 GROUP BY / ORDER BY 与原生尾缀上的守卫开关）。
 pub fn all_toggles(st: &SqlStatement) -> Vec<ConditionToggle> {
     let mut out = Vec::new();
     let push = |t: Option<&ConditionToggle>, out: &mut Vec<ConditionToggle>| {
@@ -89,6 +89,7 @@ pub fn all_toggles(st: &SqlStatement) -> Vec<ConditionToggle> {
             if let Some(h) = &s.having {
                 collect_toggles(h, &mut out);
             }
+            s.group_by.iter().for_each(|g| push(g.toggle.as_ref(), &mut out));
             s.order_by.iter().for_each(|o| push(o.toggle.as_ref(), &mut out));
             if let Some(t) = &s.raw_tail {
                 push(t.toggle.as_ref(), &mut out);
@@ -214,11 +215,22 @@ fn generate_select(
         sb.push_str(&where_sql);
     }
 
-    if !s.group_by.is_empty() {
-        let items: Vec<String> = s.group_by.iter().map(|c| c.qualified()).collect();
+    let group_items: Vec<String> = s
+        .group_by
+        .iter()
+        .filter(|g| match &g.toggle {
+            None => true,
+            Some(t) => match opts.enabled_condition_ids {
+                None => t.default_enabled,
+                Some(set) => set.contains(&t.id),
+            },
+        })
+        .map(|g| g.column.qualified())
+        .collect();
+    if !group_items.is_empty() {
         sb.push_str(nl);
         sb.push_str("GROUP BY ");
-        sb.push_str(&items.join(", "));
+        sb.push_str(&group_items.join(", "));
     }
 
     if let Some(h) = &s.having {
@@ -688,6 +700,7 @@ mod tests {
                 entity_class_name: "User".into(),
                 table_name: "user".into(),
                 columns: vec!["id".into(), "name".into(), "age".into()],
+                ..Default::default()
             },
             conditions: vec![
                 Condition::Simple { column: col("name"), op: "=".into(), value: pl("name"), toggle: None },
@@ -730,7 +743,7 @@ mod tests {
     }
 
     fn table_name_default(n: &str) -> TableInfo {
-        TableInfo { entity_class_name: n.into(), table_name: n.into(), columns: vec![] }
+        TableInfo { entity_class_name: n.into(), table_name: n.into(), columns: vec![], ..Default::default() }
     }
 
     #[test]

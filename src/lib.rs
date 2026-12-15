@@ -14,6 +14,8 @@ pub mod java;
 pub mod model;
 pub mod names;
 pub mod panel;
+pub mod index_advisor;
+pub mod markers;
 pub mod reverse;
 pub mod sqlgen;
 pub mod xml;
@@ -279,4 +281,17 @@ impl Views for Main {
     }
 }
 
-register_plugin!(Main, views);
+impl openidea_plugin::providers::Providers for Main {
+    /// 行号槽图标：XML 语句行 ↔ Mapper.java 接口方法互相跳转（点击直达）。
+    /// XML 侧：namespace.id → Java 方法行；Java 侧：接口方法 → XML 语句行。
+    fn line_markers(&mut self, doc: &openidea_plugin::providers::Document) -> Vec<openidea_plugin::providers::LineMarker> {
+        crate::markers::line_markers(doc)
+    }
+
+    /// Ctrl/Cmd+点击语句 id / 方法名：与槽图标同目标（官方 mybatis 同款交互）。
+    fn definition(&mut self, doc: &openidea_plugin::providers::Document, at: openidea_plugin::Position) -> Vec<openidea_plugin::Location> {
+        crate::markers::definition(doc, at)
+    }
+}
+
+register_plugin!(Main, views, providers);
